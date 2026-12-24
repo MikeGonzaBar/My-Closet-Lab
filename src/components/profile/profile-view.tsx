@@ -87,6 +87,8 @@ export function ProfileView({ initialProfile }: { initialProfile: AuthProfile })
   const [provider, setProvider] = useState("Mock (local)");
   const [imageAnalysis, setImageAnalysis] = useState(true);
   const [resetOpen, setResetOpen] = useState(false);
+  const [deleteConfirm, setDeleteConfirm] = useState("");
+  const [deleting, setDeleting] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
   if (!hydrated) {
@@ -185,22 +187,39 @@ export function ProfileView({ initialProfile }: { initialProfile: AuthProfile })
     if (!tableError && !error) router.refresh();
   };
 
-  const exportJson = () => {
-    const blob = new Blob([profileRepository.exportDatabase()], {
-      type: "application/json",
-    });
+  const exportJson = async () => {
+    const response = await fetch("/api/profile/export");
+    if (!response.ok) {
+      setNotice("Could not export account data.");
+      return;
+    }
+    const blob = await response.blob();
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = "my-closet-lab-local-data.json";
+    link.download = "my-closet-lab-account-data.json";
     link.click();
     URL.revokeObjectURL(url);
+    setNotice("Account data exported.");
   };
 
-  const resetData = () => {
-    profileRepository.resetToSeed();
-    setResetOpen(false);
-    setNotice("Local data reset to the demo seed.");
+  const deleteAccount = async () => {
+    if (deleteConfirm !== "DELETE") {
+      setNotice('Type "DELETE" to confirm account deletion.');
+      return;
+    }
+    setDeleting(true);
+    const response = await fetch("/api/account/delete", { method: "POST" });
+    const result = await response.json().catch(() => ({}));
+    setDeleting(false);
+    if (!response.ok) {
+      setNotice(result.error || "Could not delete account data.");
+      return;
+    }
+    setNotice("Account data deleted. Signing out...");
+    await createClient().auth.signOut();
+    router.push("/login");
+    router.refresh();
   };
 
   const signOut = async () => {
@@ -517,19 +536,26 @@ export function ProfileView({ initialProfile }: { initialProfile: AuthProfile })
           <section className="rounded-[16px] border border-outline-variant bg-surface-container-lowest p-5">
             <h2 className="mb-3 font-display text-title-lg">Account &amp; data</h2>
             <div className="grid gap-2">
-              <Button variant="secondary" onClick={exportJson}>
+              <Button variant="secondary" onClick={exportJson} disabled={deleting}>
                 <Download className="h-4 w-4" />
-                Export JSON
+                Export account data
               </Button>
-              <Button variant="secondary" onClick={signOut}>
+              <Button
+                variant="destructive"
+                onClick={() => setResetOpen(true)}
+                disabled={deleting}
+              >
+                <Trash2 className="h-4 w-4" />
+                Delete account data
+              </Button>
+              <Button variant="secondary" onClick={signOut} disabled={deleting}>
                 <LogOut className="h-4 w-4" />
                 Sign out
               </Button>
-              <Button variant="destructive" onClick={() => setResetOpen(true)}>
-                <Trash2 className="h-4 w-4" />
-                Reset local data
-              </Button>
             </div>
+            {deleting ? (
+              <p className="mt-2 text-label-sm text-on-surface-variant">Deleting account data...</p>
+            ) : null}
           </section>
         </div>
       </div>
@@ -540,17 +566,39 @@ export function ProfileView({ initialProfile }: { initialProfile: AuthProfile })
         labelledBy="reset-dialog-title"
       >
         <h2 id="reset-dialog-title" className="font-display text-title-lg">
-          Reset local data?
+          Delete account data?
         </h2>
         <p className="mt-2 text-body-sm text-on-surface-variant">
-          This restores the demo wardrobe and clears changes stored in this browser.
+          This permanently deletes your profile, style preferences, and body
+          measurements from the server. This cannot be undone.
         </p>
+        <div className="mt-4">
+          <label className="grid gap-1.5 text-label-sm text-on-surface-variant">
+            Type <span className="font-mono">DELETE</span> to confirm:
+            <input
+              type="text"
+              value={deleteConfirm}
+              onChange={(event) => setDeleteConfirm(event.target.value)}
+              className="h-10 w-full rounded-[8px] border border-outline-variant bg-surface-container px-3 font-mono text-title-sm text-on-surface outline-none focus:border-primary"
+              maxLength={6}
+            />
+          </label>
+          {deleteConfirm !== "DELETE" && (
+            <p className="mt-1 text-label-sm text-error">
+              Type &quot;DELETE&quot; to confirm.
+            </p>
+          )}
+        </div>
         <div className="mt-5 flex justify-end gap-2">
           <Button variant="secondary" onClick={() => setResetOpen(false)}>
             Cancel
           </Button>
-          <Button variant="destructive" onClick={resetData}>
-            Reset data
+          <Button
+            variant="destructive"
+            onClick={deleteAccount}
+            disabled={deleting || deleteConfirm !== "DELETE"}
+          >
+            {deleting ? "Deleting..." : "Delete account data"}
           </Button>
         </div>
       </Modal>
