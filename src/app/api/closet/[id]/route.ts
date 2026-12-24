@@ -1,35 +1,88 @@
 import { createClient } from "@/lib/supabase/server";
-import { z } from "zod";
+import { updateWardrobeItemSchema } from "@/features/closet/validation";
 
-const updateWardrobeItemSchema = z.object({
-  name: z.string().min(1).optional(),
-  category: z
-    .enum([
-      "tops",
-      "bottoms",
-      "outerwear",
-      "footwear",
-      "one-piece",
-      "accessories",
-      "base-layers",
-    ])
-    .optional(),
-  subcategory: z.string().optional(),
-  color: z.string().optional(),
-  brand: z.string().optional(),
-  size: z.string().optional(),
-  fit: z.string().optional(),
-  fabric: z.string().optional(),
-  seasons: z.array(z.enum(["spring", "summer", "fall", "winter"])).optional(),
-  styleTags: z.array(z.string()).optional(),
-  formality: z.enum(["casual", "smart-casual", "formal"]).optional(),
-  status: z
-    .enum(["available", "laundry", "repair", "packed", "archived"])
-    .optional(),
-  imageUrl: z.string().optional(),
-  imageAlt: z.string().optional(),
-  favorite: z.boolean().optional(),
-});
+type Row = Record<string, unknown>;
+
+function json(data: unknown, status: number): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+async function readJsonBody(request: Request): Promise<unknown | null> {
+  try {
+    return await request.json();
+  } catch {
+    return null;
+  }
+}
+
+function rows(value: unknown): Row[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter(
+    (entry): entry is Row =>
+      Boolean(entry) && typeof entry === "object" && !Array.isArray(entry)
+  );
+}
+
+function pick(row: Row, columns: readonly string[]): Row {
+  const picked: Row = {};
+  for (const column of columns) {
+    if (column in row) picked[column] = row[column];
+  }
+  return picked;
+}
+
+const ITEM_SNAPSHOT_COLUMNS = [
+  "name",
+  "category",
+  "subcategory",
+  "color",
+  "brand",
+  "size",
+  "fit",
+  "fabric",
+  "seasons",
+  "style_tags",
+  "formality",
+  "status",
+  "image_url",
+  "image_alt",
+  "favorite",
+  "wear_count",
+  "last_worn_at",
+  "archived_at",
+  "updated_at",
+] as const;
+
+const IMAGE_SNAPSHOT_COLUMNS = [
+  "id",
+  "user_id",
+  "item_id",
+  "storage_path",
+  "url",
+  "alt",
+  "is_primary",
+  "width",
+  "height",
+  "created_at",
+] as const;
+
+const MEASUREMENT_SNAPSHOT_COLUMNS = [
+  "id",
+  "user_id",
+  "item_id",
+  "unit",
+  "chest",
+  "waist",
+  "length",
+  "inseam",
+  "sleeve",
+  "shoulder",
+  "notes",
+  "created_at",
+] as const;
 
 export async function GET(
   request: Request,
@@ -43,11 +96,10 @@ export async function GET(
   } = await supabase.auth.getUser();
 
   if (authError || !user) {
-    return new Response(JSON.stringify({ error: "Unauthorized" }), {
-      status: 401,
-      headers: { "Content-Type": "application/json" },
-    });
+    return json({ error: "Unauthorized" }, 401);
   }
+
+  const userId = user.id;
 
   const { id } = await params;
 
@@ -55,27 +107,18 @@ export async function GET(
     .from("wardrobe_items")
     .select("*, item_images(*), garment_measurements(*)")
     .eq("id", id)
-    .eq("user_id", user.id)
+    .eq("user_id", userId)
     .maybeSingle();
 
   if (error) {
-    return new Response(JSON.stringify({ error: error.message }), {
-      status: 500,
-      headers: { "Content-Type": "application/json" },
-    });
+    return json({ error: error.message }, 500);
   }
 
   if (!data) {
-    return new Response(JSON.stringify({ error: "Not found" }), {
-      status: 404,
-      headers: { "Content-Type": "application/json" },
-    });
+    return json({ error: "Not found" }, 404);
   }
 
-  return new Response(JSON.stringify({ item: data }), {
-    status: 200,
-    headers: { "Content-Type": "application/json" },
-  });
+  return json({ item: data }, 200);
 }
 
 export async function PATCH(
@@ -90,84 +133,345 @@ export async function PATCH(
   } = await supabase.auth.getUser();
 
   if (authError || !user) {
-    return new Response(JSON.stringify({ error: "Unauthorized" }), {
-      status: 401,
-      headers: { "Content-Type": "application/json" },
-    });
+    return json({ error: "Unauthorized" }, 401);
   }
+
+  const userId = user.id;
 
   const { id } = await params;
-  const body = await request.json();
-  const parsed = updateWardrobeItemSchema.safeParse(body);
-
-  if (!parsed.success) {
-    return new Response(JSON.stringify({ error: parsed.error.flatten() }), {
-      status: 422,
-      headers: { "Content-Type": "application/json" },
-    });
+  const body = await readJsonBody(request);
+  if (body === null) {
+    return json({ error: "Invalid JSON body" }, 400);
   }
 
-  const updateData: Record<string, unknown> = {
-    updated_at: new Date().toISOString(),
-  };
+  const parsed = updateWardrobeItemSchema.safeParse(body);
+  if (!parsed.success) {
+    return json({ error: parsed.error.flatten() }, 422);
+  }
+  const input = parsed.data;
 
-  if (parsed.data.name !== undefined) updateData.name = parsed.data.name;
-  if (parsed.data.category !== undefined)
-    updateData.category = parsed.data.category;
-  if (parsed.data.subcategory !== undefined)
-    updateData.subcategory = parsed.data.subcategory;
-  if (parsed.data.color !== undefined) updateData.color = parsed.data.color;
-  if (parsed.data.brand !== undefined) updateData.brand = parsed.data.brand;
-  if (parsed.data.size !== undefined) updateData.size = parsed.data.size;
-  if (parsed.data.fit !== undefined) updateData.fit = parsed.data.fit;
-  if (parsed.data.fabric !== undefined) updateData.fabric = parsed.data.fabric;
-  if (parsed.data.seasons !== undefined)
-    updateData.seasons = parsed.data.seasons;
-  if (parsed.data.styleTags !== undefined)
-    updateData.style_tags = parsed.data.styleTags;
-  if (parsed.data.formality !== undefined)
-    updateData.formality = parsed.data.formality;
-  if (parsed.data.status !== undefined) {
-    updateData.status = parsed.data.status;
-    if (parsed.data.status === "archived") {
-      updateData.archived_at = new Date().toISOString();
-    } else if (parsed.data.status === "available") {
-      updateData.archived_at = null;
+  // Snapshot the owned item with its photo / measurement rows so a failed
+  // child write can be rolled back instead of leaving a partial save behind.
+  const { data: beforeData, error: loadError } = await supabase
+    .from("wardrobe_items")
+    .select("*, item_images(*), garment_measurements(*)")
+    .eq("id", id)
+    .eq("user_id", userId)
+    .maybeSingle();
+
+  if (loadError) {
+    return json({ error: loadError.message }, 500);
+  }
+  if (!beforeData) {
+    return json({ error: "Not found" }, 404);
+  }
+
+  const before = beforeData as Row;
+  const beforeImages = rows(before.item_images);
+  const beforeMeasurements = rows(before.garment_measurements);
+  const primaryRow =
+    beforeImages.find((image) => image.is_primary === true) ?? null;
+  const tagRow =
+    beforeImages.find((image) => image.is_primary !== true) ?? null;
+  const measurementRow = beforeMeasurements[0] ?? null;
+  const beforeName = typeof before.name === "string" ? before.name : "piece";
+
+  async function rollback(): Promise<boolean> {
+    const { error: itemError } = await supabase
+      .from("wardrobe_items")
+      .update(pick(before, ITEM_SNAPSHOT_COLUMNS))
+      .eq("id", id)
+      .eq("user_id", userId);
+    if (itemError) return false;
+
+    const { error: clearImagesError } = await supabase
+      .from("item_images")
+      .delete()
+      .eq("item_id", id)
+      .eq("user_id", userId);
+    if (clearImagesError) return false;
+    if (beforeImages.length > 0) {
+      const { error: restoreImagesError } = await supabase
+        .from("item_images")
+        .insert(beforeImages.map((row) => pick(row, IMAGE_SNAPSHOT_COLUMNS)));
+      if (restoreImagesError) return false;
+    }
+
+    const { error: clearMeasurementsError } = await supabase
+      .from("garment_measurements")
+      .delete()
+      .eq("item_id", id)
+      .eq("user_id", userId);
+    if (clearMeasurementsError) return false;
+    if (beforeMeasurements.length > 0) {
+      const { error: restoreMeasurementsError } = await supabase
+        .from("garment_measurements")
+        .insert(
+          beforeMeasurements.map((row) =>
+            pick(row, MEASUREMENT_SNAPSHOT_COLUMNS)
+          )
+        );
+      if (restoreMeasurementsError) return false;
+    }
+
+    return true;
+  }
+
+  const now = new Date().toISOString();
+  const itemUpdate: Row = { updated_at: now };
+
+  if (input.name !== undefined) itemUpdate.name = input.name;
+  if (input.category !== undefined) itemUpdate.category = input.category;
+  if (input.subcategory !== undefined)
+    itemUpdate.subcategory = input.subcategory;
+  if (input.color !== undefined) itemUpdate.color = input.color;
+  if (input.brand !== undefined) itemUpdate.brand = input.brand;
+  if (input.size !== undefined) itemUpdate.size = input.size;
+  if (input.fit !== undefined) itemUpdate.fit = input.fit;
+  if (input.fabric !== undefined) itemUpdate.fabric = input.fabric;
+  if (input.seasons !== undefined) itemUpdate.seasons = input.seasons;
+  if (input.styleTags !== undefined)
+    itemUpdate.style_tags = input.styleTags;
+  if (input.formality !== undefined) itemUpdate.formality = input.formality;
+  if (input.imageUrl !== undefined) itemUpdate.image_url = input.imageUrl;
+  if (input.imageAlt !== undefined) itemUpdate.image_alt = input.imageAlt;
+  if (input.favorite !== undefined) itemUpdate.favorite = input.favorite;
+  if (input.primaryImage) {
+    itemUpdate.image_url = input.primaryImage.url;
+    if (input.primaryImage.alt !== undefined) {
+      itemUpdate.image_alt = input.primaryImage.alt;
     }
   }
-  if (parsed.data.imageUrl !== undefined)
-    updateData.image_url = parsed.data.imageUrl;
-  if (parsed.data.imageAlt !== undefined)
-    updateData.image_alt = parsed.data.imageAlt;
-  if (parsed.data.favorite !== undefined)
-    updateData.favorite = parsed.data.favorite;
+  if (input.status !== undefined) {
+    itemUpdate.status = input.status;
+    if (input.status === "archived") {
+      itemUpdate.archived_at =
+        before.status === "archived" && typeof before.archived_at === "string"
+          ? before.archived_at
+          : now;
+    } else {
+      itemUpdate.archived_at = null;
+    }
+  }
 
-  const { data, error } = await supabase
+  const { error: updateError } = await supabase
     .from("wardrobe_items")
-    .update(updateData)
+    .update(itemUpdate)
     .eq("id", id)
-    .eq("user_id", user.id)
-    .select()
-    .single();
+    .eq("user_id", userId);
 
-  if (error) {
-    return new Response(JSON.stringify({ error: error.message }), {
-      status: 500,
-      headers: { "Content-Type": "application/json" },
-    });
+  if (updateError) {
+    return json({ error: updateError.message }, 500);
   }
 
-  if (!data) {
-    return new Response(JSON.stringify({ error: "Not found" }), {
-      status: 404,
-      headers: { "Content-Type": "application/json" },
-    });
+  async function syncRelations(): Promise<string | null> {
+    // Primary photo row
+    if (input.primaryImage) {
+      const primaryInput = input.primaryImage;
+      const primaryAlt =
+        primaryInput.alt ??
+        input.imageAlt ??
+        (typeof primaryRow?.alt === "string" ? primaryRow.alt : "");
+      if (primaryRow) {
+        const imageUpdate: Row = {
+          url: primaryInput.url,
+          alt: primaryAlt,
+          width:
+            primaryInput.width !== undefined
+              ? primaryInput.width
+              : (primaryRow.width ?? null),
+          height:
+            primaryInput.height !== undefined
+              ? primaryInput.height
+              : (primaryRow.height ?? null),
+        };
+        if (primaryInput.storagePath !== undefined) {
+          imageUpdate.storage_path = primaryInput.storagePath;
+        }
+        const { error } = await supabase
+          .from("item_images")
+          .update(imageUpdate)
+          .eq("id", primaryRow.id)
+          .eq("user_id", userId);
+        if (error) return `Could not save the primary photo: ${error.message}`;
+      } else {
+        const { error } = await supabase.from("item_images").insert({
+          user_id: userId,
+          item_id: id,
+          storage_path: primaryInput.storagePath ?? `local/${id}/primary`,
+          url: primaryInput.url,
+          alt:
+            primaryAlt ||
+            (typeof before.image_alt === "string" ? before.image_alt : ""),
+          is_primary: true,
+          width: primaryInput.width ?? null,
+          height: primaryInput.height ?? null,
+          created_at: now,
+        });
+        if (error) return `Could not save the primary photo: ${error.message}`;
+      }
+    } else if (input.imageUrl !== undefined || input.imageAlt !== undefined) {
+      // Keep legacy imageUrl/imageAlt callers aligned with the image row.
+      if (primaryRow) {
+        const imageUpdate: Row = {};
+        if (input.imageUrl !== undefined) imageUpdate.url = input.imageUrl;
+        if (input.imageAlt !== undefined) imageUpdate.alt = input.imageAlt;
+        if (Object.keys(imageUpdate).length > 0) {
+          const { error } = await supabase
+            .from("item_images")
+            .update(imageUpdate)
+            .eq("id", primaryRow.id)
+            .eq("user_id", userId);
+          if (error) {
+            return `Could not update the primary photo: ${error.message}`;
+          }
+        }
+      } else if (input.imageUrl !== undefined) {
+        const { error } = await supabase.from("item_images").insert({
+          user_id: userId,
+          item_id: id,
+          storage_path: `local/${id}/primary`,
+          url: input.imageUrl,
+          alt:
+            input.imageAlt ??
+            (typeof before.image_alt === "string" ? before.image_alt : ""),
+          is_primary: true,
+          width: null,
+          height: null,
+          created_at: now,
+        });
+        if (error) return `Could not save the primary photo: ${error.message}`;
+      }
+    }
+
+    // Optional tag / care-label photo
+    if (input.tagImage === null) {
+      const { error } = await supabase
+        .from("item_images")
+        .delete()
+        .eq("item_id", id)
+        .eq("user_id", userId)
+        .eq("is_primary", false);
+      if (error) return `Could not remove the label photo: ${error.message}`;
+    } else if (input.tagImage) {
+      const tagInput = input.tagImage;
+      const tagAlt =
+        tagInput.alt ??
+        (typeof tagRow?.alt === "string" && tagRow.alt
+          ? tagRow.alt
+          : `Care label photo for ${beforeName}`);
+      if (tagRow) {
+        const tagUpdate: Row = {
+          url: tagInput.url,
+          alt: tagAlt,
+          width:
+            tagInput.width !== undefined
+              ? tagInput.width
+              : (tagRow.width ?? null),
+          height:
+            tagInput.height !== undefined
+              ? tagInput.height
+              : (tagRow.height ?? null),
+        };
+        if (tagInput.storagePath !== undefined) {
+          tagUpdate.storage_path = tagInput.storagePath;
+        }
+        const { error } = await supabase
+          .from("item_images")
+          .update(tagUpdate)
+          .eq("id", tagRow.id)
+          .eq("user_id", userId);
+        if (error) return `Could not save the label photo: ${error.message}`;
+      } else {
+        const { error } = await supabase.from("item_images").insert({
+          user_id: userId,
+          item_id: id,
+          storage_path: tagInput.storagePath ?? `local/${id}/tag`,
+          url: tagInput.url,
+          alt: tagAlt,
+          is_primary: false,
+          width: tagInput.width ?? null,
+          height: tagInput.height ?? null,
+          created_at: now,
+        });
+        if (error) return `Could not save the label photo: ${error.message}`;
+      }
+    }
+
+    // Garment measurement record
+    if (input.garmentMeasurement === null) {
+      const { error } = await supabase
+        .from("garment_measurements")
+        .delete()
+        .eq("item_id", id)
+        .eq("user_id", userId);
+      if (error) return `Could not remove garment measurements: ${error.message}`;
+    } else if (input.garmentMeasurement) {
+      const measurementInput = input.garmentMeasurement;
+      const measurementData: Row = {
+        unit: measurementInput.unit,
+        chest: measurementInput.chest ?? null,
+        waist: measurementInput.waist ?? null,
+        length: measurementInput.length ?? null,
+        inseam: measurementInput.inseam ?? null,
+        sleeve: measurementInput.sleeve ?? null,
+        shoulder: measurementInput.shoulder ?? null,
+        notes: measurementInput.notes ?? null,
+      };
+      if (measurementRow) {
+        const { error } = await supabase
+          .from("garment_measurements")
+          .update(measurementData)
+          .eq("id", measurementRow.id)
+          .eq("user_id", userId);
+        if (error) {
+          return `Could not save garment measurements: ${error.message}`;
+        }
+      } else {
+        const { error } = await supabase.from("garment_measurements").insert({
+          user_id: userId,
+          item_id: id,
+          ...measurementData,
+          created_at: now,
+        });
+        if (error) {
+          return `Could not save garment measurements: ${error.message}`;
+        }
+      }
+    }
+
+    return null;
   }
 
-  return new Response(JSON.stringify({ item: data }), {
-    status: 200,
-    headers: { "Content-Type": "application/json" },
-  });
+  const relationError = await syncRelations();
+  if (relationError) {
+    const rolledBack = await rollback();
+    return json(
+      {
+        error: rolledBack
+          ? relationError
+          : `${relationError} Some changes may not have been rolled back.`,
+        rolledBack,
+      },
+      500
+    );
+  }
+
+  const { data: finalItem, error: finalError } = await supabase
+    .from("wardrobe_items")
+    .select("*, item_images(*), garment_measurements(*)")
+    .eq("id", id)
+    .eq("user_id", userId)
+    .maybeSingle();
+
+  if (finalError || !finalItem) {
+    return json(
+      { error: finalError?.message ?? "Saved item could not be reloaded." },
+      500
+    );
+  }
+
+  return json({ item: finalItem }, 200);
 }
 
 export async function DELETE(
@@ -182,42 +486,33 @@ export async function DELETE(
   } = await supabase.auth.getUser();
 
   if (authError || !user) {
-    return new Response(JSON.stringify({ error: "Unauthorized" }), {
-      status: 401,
-      headers: { "Content-Type": "application/json" },
-    });
+    return json({ error: "Unauthorized" }, 401);
   }
 
+  const userId = user.id;
+
   const { id } = await params;
+  const now = new Date().toISOString();
 
   const { data, error } = await supabase
     .from("wardrobe_items")
     .update({
       status: "archived",
-      archived_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
+      archived_at: now,
+      updated_at: now,
     })
     .eq("id", id)
-    .eq("user_id", user.id)
-    .select()
-    .single();
+    .eq("user_id", userId)
+    .select("*, item_images(*), garment_measurements(*)")
+    .maybeSingle();
 
   if (error) {
-    return new Response(JSON.stringify({ error: error.message }), {
-      status: 500,
-      headers: { "Content-Type": "application/json" },
-    });
+    return json({ error: error.message }, 500);
   }
 
   if (!data) {
-    return new Response(JSON.stringify({ error: "Not found" }), {
-      status: 404,
-      headers: { "Content-Type": "application/json" },
-    });
+    return json({ error: "Not found" }, 404);
   }
 
-  return new Response(JSON.stringify({ item: data, archived: true }), {
-    status: 200,
-    headers: { "Content-Type": "application/json" },
-  });
+  return json({ item: data, archived: true }, 200);
 }

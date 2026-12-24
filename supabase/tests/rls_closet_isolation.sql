@@ -1,0 +1,113 @@
+-- RLS / Cross-User Isolation Tests — Closet CRUD (Phase 3B)
+-- Run against a Supabase instance with the wardrobe migrations applied
+-- (20261223230000_wardrobe_schema.sql and
+-- 20261224000000_wardrobe_child_ownership_rls.sql).
+--
+-- Each block switches the authenticated user context (auth.uid()) between
+-- user A and user B. RLS must block all cross-user access. The same scenario
+-- can be executed inside a rolled-back transaction with:
+--   set local role authenticated;
+--   select set_config('request.jwt.claims', '{"sub":"<user-uuid>","role":"authenticated"}', true);
+
+----------------------------------------------------------------------
+-- Test 1: wardrobe_items — user B cannot read/update/delete user A's item
+----------------------------------------------------------------------
+-- (as user A)
+-- insert into public.wardrobe_items (id, user_id, name, category)
+-- values ('user-a-item', 'user-a-id', 'A jacket', 'outerwear');
+-- Expected: insert succeeds
+
+-- (as user B)
+-- select * from public.wardrobe_items where id = 'user-a-item';
+-- Expected: 0 rows (RLS blocks read)
+--
+-- update public.wardrobe_items set name = 'Hacked' where id = 'user-a-item';
+-- Expected: 0 rows affected (RLS blocks update)
+--
+-- delete from public.wardrobe_items where id = 'user-a-item';
+-- Expected: 0 rows affected (RLS blocks delete)
+
+----------------------------------------------------------------------
+-- Test 2: item_images — parent item ownership gates child access
+----------------------------------------------------------------------
+-- (as user A)
+-- insert into public.item_images (user_id, item_id, storage_path, url)
+-- values ('user-a-id', 'user-a-item', 'local/a/primary', 'data:image/webp;base64,AA');
+-- Expected: insert succeeds
+
+-- (as user B)
+-- insert into public.item_images (user_id, item_id, storage_path, url)
+-- values ('user-b-id', 'user-a-item', 'local/hack/primary', 'x');
+-- Expected: RLS with-check violation (cannot attach an image to another user's item)
+--
+-- update public.item_images set alt = 'Hacked' where item_id = 'user-a-item';
+-- Expected: 0 rows affected
+--
+-- delete from public.item_images where item_id = 'user-a-item';
+-- Expected: 0 rows affected
+--
+-- select * from public.item_images where item_id = 'user-a-item';
+-- Expected: 0 rows
+
+----------------------------------------------------------------------
+-- Test 3: garment_measurements — parent item ownership gates child access
+----------------------------------------------------------------------
+-- (as user A)
+-- insert into public.garment_measurements (user_id, item_id, unit, chest)
+-- values ('user-a-id', 'user-a-item', 'in', 40);
+-- Expected: insert succeeds
+
+-- (as user B)
+-- insert into public.garment_measurements (user_id, item_id, unit)
+-- values ('user-b-id', 'user-a-item', 'in');
+-- Expected: RLS with-check violation (cannot attach measurements to another user's item)
+--
+-- update public.garment_measurements set chest = 99 where item_id = 'user-a-item';
+-- Expected: 0 rows affected
+--
+-- delete from public.garment_measurements where item_id = 'user-a-item';
+-- Expected: 0 rows affected
+
+----------------------------------------------------------------------
+-- Test 4: anon / unauthenticated requests are denied on all closet tables
+----------------------------------------------------------------------
+-- (as anon)
+-- select * from public.wardrobe_items;
+-- select * from public.item_images;
+-- select * from public.garment_measurements;
+-- Expected: 0 rows on each (RLS yields no rows to anon)
+--
+-- insert into public.wardrobe_items (user_id, name, category)
+-- values ('user-a-id', 'Anon item', 'tops');
+-- Expected: RLS violation (anon has no insert policy)
+
+----------------------------------------------------------------------
+-- Test 5: user A can read/write their own closet data (positive control)
+----------------------------------------------------------------------
+-- (as user A)
+-- select * from public.wardrobe_items where id = 'user-a-item';
+-- Expected: 1 row
+--
+-- update public.wardrobe_items set status = 'archived', archived_at = now() where id = 'user-a-item';
+-- Expected: 1 row affected
+--
+-- select * from public.item_images where item_id = 'user-a-item';
+-- Expected: 1 row
+--
+-- select * from public.garment_measurements where item_id = 'user-a-item';
+-- Expected: 1 row
+--
+-- (as user B)
+-- insert into public.wardrobe_items (id, user_id, name, category)
+-- values ('user-b-item', 'user-b-id', 'B chinos', 'bottoms');
+-- Expected: insert succeeds, and user A cannot read 'user-b-item'
+
+----------------------------------------------------------------------
+-- Verification:
+--   - Executed against the hosted project inside a rolled-back transaction
+--     with two real auth users; every read/write/child-attach attempt as the
+--     other user returned 0 rows or an RLS violation, owner CRUD succeeded,
+--     anon reads returned 0 rows and anon inserts were rejected.
+--   - Local: supabase start; supabase db reset; run the same blocks with
+--     per-user JWTs (or `supabase test db` once pgTAP tests are added).
+----------------------------------------------------------------------

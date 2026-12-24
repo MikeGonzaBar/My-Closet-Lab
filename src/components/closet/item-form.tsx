@@ -29,13 +29,17 @@ import { Chip } from "@/components/ui/chip";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import { useMockDatabase, useMockStoreHydrated } from "@/data/hooks";
 import {
   getSuggestionForCategory,
   SAMPLE_PHOTO_SUGGESTION,
   type ItemSuggestion,
 } from "@/features/closet/item-suggestions";
-import { closetRepository } from "@/features/closet/repository";
+import {
+  mapClosetItemDetail,
+  type ClosetItemDetail,
+  type ClosetItemRow,
+} from "@/features/closet/live-mappers";
+import { useAuthProfile } from "@/features/profile/use-auth-profile";
 import {
   CATEGORY_LABELS,
   CATEGORY_ORDER,
@@ -43,14 +47,12 @@ import {
   SEASON_LABELS,
   STATUS_META,
 } from "@/lib/catalog";
-import { createId } from "@/lib/id";
 import { readCompressedImage } from "@/lib/image-upload";
 import { convertLength } from "@/lib/units";
 import { cn, isInlineImageSrc } from "@/lib/utils";
 import {
   FORMALITIES,
   ITEM_STATUSES,
-  MOCK_USER_ID,
   SEASONS,
   UNITS,
   type Formality,
@@ -120,8 +122,6 @@ interface MeasurementDraft {
   notes: string;
 }
 
-type PhotoOrigin = "existing" | "upload" | "sample" | null;
-
 interface PhotoMeta {
   width: number;
   height: number;
@@ -177,6 +177,79 @@ function parseMeasurement(value: string): number | null {
   const trimmed = value.trim();
   if (!trimmed) return null;
   return Number(trimmed);
+}
+
+function extractApiError(data: unknown): string | null {
+  if (!data || typeof data !== "object") return null;
+  const error = (data as { error?: unknown }).error;
+  if (typeof error === "string") return error;
+  if (error && typeof error === "object") {
+    const flattened = error as {
+      formErrors?: unknown;
+      fieldErrors?: unknown;
+    };
+    if (Array.isArray(flattened.formErrors) && flattened.formErrors.length > 0) {
+      return String(flattened.formErrors[0]);
+    }
+    if (flattened.fieldErrors && typeof flattened.fieldErrors === "object") {
+      for (const messages of Object.values(
+        flattened.fieldErrors as Record<string, unknown>
+      )) {
+        if (Array.isArray(messages) && messages.length > 0) {
+          return String(messages[0]);
+        }
+      }
+    }
+  }
+  return null;
+}
+
+interface SaveItemPayload {
+  name: string;
+  category: ItemCategory;
+  subcategory: string;
+  color: string;
+  brand: string;
+  size: string;
+  fit: string;
+  fabric: string;
+  seasons: Season[];
+  styleTags: string[];
+  formality: Formality;
+  status: ItemStatus;
+  imageUrl: string;
+  imageAlt: string;
+  favorite: boolean;
+  primaryImage: {
+    storagePath?: string;
+    url: string;
+    alt: string;
+    width: number | null;
+    height: number | null;
+  };
+  tagImage: {
+    storagePath?: string;
+    url: string;
+    alt: string;
+    width: number | null;
+    height: number | null;
+  } | null;
+  garmentMeasurement: {
+    unit: Unit;
+    chest: number | null;
+    waist: number | null;
+    length: number | null;
+    inseam: number | null;
+    sleeve: number | null;
+    shoulder: number | null;
+    notes: string | null;
+  } | null;
+}
+
+function staticStoragePath(url: string): string | undefined {
+  return url.startsWith("/images/")
+    ? url.replace(/^\/images\//, "")
+    : undefined;
 }
 
 function buildInitialDraft(item: WardrobeItem | null): ItemDraft {
@@ -285,15 +358,9 @@ function ItemFormEditor({
     );
   const [photoUrl, setPhotoUrl] = useState(item?.imageUrl ?? "");
   const [photoAlt, setPhotoAlt] = useState(item?.imageAlt ?? "");
-  const [photoOrigin, setPhotoOrigin] = useState<PhotoOrigin>(
-    item ? "existing" : null
-  );
   const [photoMeta, setPhotoMeta] = useState<PhotoMeta | null>(null);
   const [tagPhotoUrl, setTagPhotoUrl] = useState(
     existingTagImage?.url ?? ""
-  );
-  const [tagPhotoOrigin, setTagPhotoOrigin] = useState<PhotoOrigin>(
-    existingTagImage ? "existing" : null
   );
   const [tagPhotoMeta, setTagPhotoMeta] = useState<PhotoMeta | null>(null);
   const [errors, setErrors] = useState<FormErrors>({});
@@ -301,6 +368,8 @@ function ItemFormEditor({
   const [isProcessingTagPhoto, setIsProcessingTagPhoto] = useState(false);
   const [isScanning, setIsScanning] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const submitErrorRef = useRef<HTMLDivElement>(null);
   const [aiState, setAiState] = useState<AiState>({
     status: "idle",
     confidence: null,
@@ -311,6 +380,10 @@ function ItemFormEditor({
   const isBusy =
     isProcessingPhoto || isProcessingTagPhoto || isScanning || isSubmitting;
   const hasErrors = Object.values(errors).some(Boolean);
+
+  useEffect(() => {
+    if (submitError) submitErrorRef.current?.focus();
+  }, [submitError]);
 
   useEffect(() => {
     return () => {
@@ -377,7 +450,6 @@ function ItemFormEditor({
     if (!sampleUrl) return;
     revokePreviewObjectUrl();
     setPhotoUrl(sampleUrl);
-    setPhotoOrigin("sample");
     setPhotoMeta({ width: 896, height: 1200 });
     setPhotoAlt(SAMPLE_PHOTO_SUGGESTION.imageAlt);
     applySuggestion(SAMPLE_PHOTO_SUGGESTION, "applied");
@@ -390,7 +462,6 @@ function ItemFormEditor({
     const previous = {
       url: photoUrl,
       alt: photoAlt,
-      origin: photoOrigin,
       meta: photoMeta,
     };
 
@@ -400,7 +471,6 @@ function ItemFormEditor({
     objectUrlRef.current = previewUrl;
     setPhotoUrl(previewUrl);
     setPhotoAlt("Garment photo preview");
-    setPhotoOrigin("upload");
     setPhotoMeta(null);
     setIsProcessingPhoto(true);
 
@@ -421,7 +491,6 @@ function ItemFormEditor({
       revokePreviewObjectUrl();
       setPhotoUrl(previous.url);
       setPhotoAlt(previous.alt);
-      setPhotoOrigin(previous.origin);
       setPhotoMeta(previous.meta);
       setErrors((prev) => ({
         ...prev,
@@ -449,7 +518,6 @@ function ItemFormEditor({
     const jobId = ++tagPhotoJobRef.current;
     const previous = {
       url: tagPhotoUrl,
-      origin: tagPhotoOrigin,
       meta: tagPhotoMeta,
     };
 
@@ -458,7 +526,6 @@ function ItemFormEditor({
     const previewUrl = URL.createObjectURL(file);
     tagObjectUrlRef.current = previewUrl;
     setTagPhotoUrl(previewUrl);
-    setTagPhotoOrigin("upload");
     setTagPhotoMeta(null);
     setIsProcessingTagPhoto(true);
 
@@ -472,7 +539,6 @@ function ItemFormEditor({
       if (jobId !== tagPhotoJobRef.current) return;
       revokeTagPreviewObjectUrl();
       setTagPhotoUrl(previous.url);
-      setTagPhotoOrigin(previous.origin);
       setTagPhotoMeta(previous.meta);
       setErrors((prev) => ({
         ...prev,
@@ -500,7 +566,6 @@ function ItemFormEditor({
     tagPhotoJobRef.current += 1;
     revokeTagPreviewObjectUrl();
     setTagPhotoUrl("");
-    setTagPhotoOrigin(null);
     setTagPhotoMeta(null);
     setIsProcessingTagPhoto(false);
     clearError("tagPhoto");
@@ -594,7 +659,7 @@ function ItemFormEditor({
     document.getElementById(idMap[firstKey])?.focus();
   }
 
-  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (isBusy) return;
 
@@ -654,23 +719,14 @@ function ItemFormEditor({
     }
 
     setErrors({});
+    setSubmitError(null);
     setIsSubmitting(true);
 
-    const now = new Date().toISOString();
-    const savedItemId = item?.id ?? createId("item");
     const trimmedNotes = measurementDraft.notes.trim();
     const hasMeasurementValues = MEASUREMENT_FIELDS.some(
       (field) => parsedMeasurements[field.key] !== null
     );
     const hasAnyMeasurement = hasMeasurementValues || trimmedNotes !== "";
-
-    const nextStatus = draft.status;
-    const archivedAt =
-      nextStatus === "archived"
-        ? item?.status === "archived"
-          ? (item.archivedAt ?? now)
-          : now
-        : null;
 
     const styleTags = draft.styleTags
       .split(",")
@@ -682,10 +738,12 @@ function ItemFormEditor({
     const resolvedPhotoAlt =
       photoAlt.trim() ||
       `Uploaded photo of ${trimmedName || "clothing item"}`;
+    const primaryStoragePath = staticStoragePath(photoUrl);
+    const tagStoragePath = tagPhotoUrl
+      ? staticStoragePath(tagPhotoUrl)
+      : undefined;
 
-    const nextItem: WardrobeItem = {
-      id: savedItemId,
-      userId: MOCK_USER_ID,
+    const payload: SaveItemPayload = {
       name: trimmedName,
       category: draft.category,
       subcategory: trimmedSubcategory,
@@ -694,102 +752,73 @@ function ItemFormEditor({
       size: trimmedSize,
       fit: draft.fit,
       fabric: draft.fabric.trim(),
-      seasons: draft.seasons,
+      seasons: [...draft.seasons],
       styleTags,
       formality: draft.formality,
-      status: nextStatus,
+      status: draft.status,
       imageUrl: photoUrl,
       imageAlt: resolvedPhotoAlt,
       favorite: item?.favorite ?? false,
-      wearCount: item?.wearCount ?? 0,
-      lastWornAt: item?.lastWornAt ?? null,
-      archivedAt,
-      createdAt: item?.createdAt ?? now,
-      updatedAt: now,
-    };
-
-    let nextImage: ItemImage;
-    const unchangedExistingPhoto =
-      Boolean(item && existingImage) &&
-      photoOrigin === "existing" &&
-      photoUrl === item?.imageUrl;
-
-    if (unchangedExistingPhoto && existingImage) {
-      nextImage = {
-        ...existingImage,
-        alt: resolvedPhotoAlt,
-      };
-    } else {
-      const storagePath = photoUrl.startsWith("/images/")
-        ? photoUrl.replace(/^\/images\//, "")
-        : `local/${savedItemId}/primary`;
-      nextImage = {
-        id: existingImage?.id ?? createId("image"),
-        userId: MOCK_USER_ID,
-        itemId: savedItemId,
-        storagePath,
+      primaryImage: {
+        ...(primaryStoragePath ? { storagePath: primaryStoragePath } : {}),
         url: photoUrl,
         alt: resolvedPhotoAlt,
-        isPrimary: true,
-        width: photoMeta?.width ?? existingImage?.width ?? 896,
-        height: photoMeta?.height ?? existingImage?.height ?? 1200,
-        createdAt: existingImage?.createdAt ?? now,
-      };
-    }
+        width: photoMeta?.width ?? existingImage?.width ?? null,
+        height: photoMeta?.height ?? existingImage?.height ?? null,
+      },
+      tagImage: tagPhotoUrl
+        ? {
+            ...(tagStoragePath ? { storagePath: tagStoragePath } : {}),
+            url: tagPhotoUrl,
+            alt: `Care label photo for ${trimmedName || "clothing item"}`,
+            width: tagPhotoMeta?.width ?? existingTagImage?.width ?? null,
+            height: tagPhotoMeta?.height ?? existingTagImage?.height ?? null,
+          }
+        : null,
+      garmentMeasurement: hasAnyMeasurement
+        ? {
+            unit: measurementDraft.unit,
+            chest: parsedMeasurements.chest,
+            waist: parsedMeasurements.waist,
+            length: parsedMeasurements.length,
+            inseam: parsedMeasurements.inseam,
+            sleeve: parsedMeasurements.sleeve,
+            shoulder: parsedMeasurements.shoulder,
+            notes: trimmedNotes || null,
+          }
+        : null,
+    };
 
-    let nextTagImage: ItemImage | null = null;
-    if (tagPhotoUrl) {
-      const resolvedTagAlt = `Care label photo for ${
-        trimmedName || "clothing item"
-      }`;
-      const unchangedExistingTag =
-        Boolean(existingTagImage) &&
-        tagPhotoOrigin === "existing" &&
-        tagPhotoUrl === existingTagImage?.url;
-      if (unchangedExistingTag && existingTagImage) {
-        nextTagImage = { ...existingTagImage, alt: resolvedTagAlt };
-      } else {
-        const tagStoragePath = tagPhotoUrl.startsWith("/images/")
-          ? tagPhotoUrl.replace(/^\/images\//, "")
-          : `local/${savedItemId}/tag`;
-        nextTagImage = {
-          id: existingTagImage?.id ?? createId("image"),
-          userId: MOCK_USER_ID,
-          itemId: savedItemId,
-          storagePath: tagStoragePath,
-          url: tagPhotoUrl,
-          alt: resolvedTagAlt,
-          isPrimary: false,
-          width: tagPhotoMeta?.width ?? existingTagImage?.width ?? 900,
-          height: tagPhotoMeta?.height ?? existingTagImage?.height ?? 900,
-          createdAt: existingTagImage?.createdAt ?? now,
-        };
+    const isEdit = mode === "edit" && Boolean(item);
+    const endpoint = isEdit && item ? `/api/closet/${item.id}` : "/api/closet";
+
+    try {
+      const response = await fetch(endpoint, {
+        method: isEdit ? "PATCH" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+
+      const data: unknown = await response.json().catch(() => null);
+      if (!response.ok) {
+        setSubmitError(
+          extractApiError(data) ??
+            "We couldn't save this piece. Check your connection and try again."
+        );
+        setIsSubmitting(false);
+        return;
       }
+
+      const saved = (data as { item?: { id?: unknown } } | null)?.item;
+      const savedItemId =
+        typeof saved?.id === "string" ? saved.id : item?.id;
+      router.push(savedItemId ? `/closet?item=${savedItemId}` : "/closet");
+    } catch {
+      setSubmitError(
+        "We couldn't reach the server to save this piece. Check your connection and try again."
+      );
+      setIsSubmitting(false);
     }
-
-    const nextMeasurement: GarmentMeasurement | null = hasAnyMeasurement
-      ? {
-          id: measurement?.id ?? createId("garment"),
-          userId: MOCK_USER_ID,
-          itemId: savedItemId,
-          unit: measurementDraft.unit,
-          chest: parsedMeasurements.chest,
-          waist: parsedMeasurements.waist,
-          length: parsedMeasurements.length,
-          inseam: parsedMeasurements.inseam,
-          sleeve: parsedMeasurements.sleeve,
-          shoulder: parsedMeasurements.shoulder,
-          notes: trimmedNotes || null,
-          createdAt: measurement?.createdAt ?? now,
-        }
-      : null;
-
-    closetRepository.saveItem(nextItem, {
-      image: nextImage,
-      tagImage: nextTagImage,
-      garmentMeasurement: nextMeasurement,
-    });
-    router.push(`/closet?item=${savedItemId}`);
   }
 
   const fitOptions =
@@ -855,7 +884,7 @@ function ItemFormEditor({
           </h1>
           <p className="max-w-prose text-body-md text-on-surface-variant">
             {mode === "edit"
-              ? "Review the details of this piece, update its availability, or refresh the photo. Changes save to this browser's mock closet."
+              ? "Review the details of this piece, update its availability, or refresh the photo. Changes save to your closet."
               : "Upload or snap a photo. AI suggests attributes that you can review and adjust before saving."}
           </p>
         </div>
@@ -871,6 +900,22 @@ function ItemFormEditor({
             aria-hidden="true"
           />
           <p>Check the highlighted fields before saving your piece.</p>
+        </div>
+      ) : null}
+
+      {submitError ? (
+        <div
+          ref={submitErrorRef}
+          id="item-submit-error"
+          tabIndex={-1}
+          role="alert"
+          className="flex items-start gap-2.5 rounded-[12px] border border-error/40 bg-error-container px-4 py-3 text-body-md text-on-error-container focus:outline-none"
+        >
+          <AlertCircle
+            className="mt-0.5 h-[18px] w-[18px] shrink-0"
+            aria-hidden="true"
+          />
+          <p>{submitError}</p>
         </div>
       ) : null}
 
@@ -912,8 +957,8 @@ function ItemFormEditor({
                 <div className="flex max-w-xs flex-col gap-1">
                   <p className="text-title-md text-on-surface">No photo yet</p>
                   <p className="text-body-md text-on-surface-variant">
-                    Upload or snap a clear flat-lay or hanger photo. It stays in
-                    this browser for the local prototype.
+                    Upload or snap a clear flat-lay or hanger photo. It stays
+                    private to your account.
                   </p>
                 </div>
               </div>
@@ -1685,7 +1730,7 @@ function ItemFormEditor({
 
           <div className="flex flex-col-reverse gap-2.5 sm:flex-row sm:items-center sm:justify-end">
             <p className="mr-auto hidden text-label-sm text-on-surface-variant sm:block">
-              Saved locally to this browser for the prototype.
+              Saved securely to your closet.
             </p>
             <Link
               href={backHref}
@@ -1724,8 +1769,8 @@ function ItemFormMissing() {
           We couldn&apos;t find that piece
         </h1>
         <p className="text-body-md text-on-surface-variant">
-          It may have been removed from this browser&apos;s mock closet. Head
-          back to My Closet to pick another piece or add a new one.
+          It may have been archived or removed from your closet. Head back to My
+          Closet to pick another piece or add a new one.
         </p>
       </div>
       <div className="flex flex-wrap items-center justify-center gap-2">
@@ -1752,46 +1797,51 @@ interface ItemFormProps {
   itemId?: string;
 }
 
-export function ItemForm({ mode, itemId }: ItemFormProps) {
-  const db = useMockDatabase();
-  const hydrated = useMockStoreHydrated();
+type ItemDetailState =
+  | { status: "loading" }
+  | { status: "missing" }
+  | { status: "error"; message: string }
+  | ({ status: "ready" } & ClosetItemDetail);
 
-  if (!hydrated) {
+function ItemFormLoadError({
+  message,
+  onRetry,
+}: {
+  message: string;
+  onRetry: () => void;
+}) {
+  return (
+    <div className="mx-auto flex w-full max-w-2xl flex-col items-center gap-4 px-4 pb-28 pt-12 text-center sm:px-6 lg:py-20">
+      <span className="flex h-14 w-14 items-center justify-center rounded-full bg-error-container text-error">
+        <AlertCircle className="h-7 w-7" aria-hidden="true" />
+      </span>
+      <div className="flex max-w-md flex-col gap-1.5">
+        <h1 className="text-headline-lg text-on-surface">
+          We couldn&apos;t load that piece
+        </h1>
+        <p className="text-body-md text-on-surface-variant">{message}</p>
+      </div>
+      <div className="flex flex-wrap items-center justify-center gap-2">
+        <Button variant="primary" size="md" onClick={onRetry}>
+          Try again
+        </Button>
+        <Link
+          href="/closet"
+          className={buttonVariants({ variant: "secondary", size: "md" })}
+        >
+          <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+          Back to My Closet
+        </Link>
+      </div>
+    </div>
+  );
+}
+
+function CreateItemForm() {
+  const { profile, loading } = useAuthProfile();
+
+  if (loading) {
     return <ItemFormFallback />;
-  }
-
-  if (mode === "edit") {
-    const item = itemId
-      ? (db.wardrobeItems.find((candidate) => candidate.id === itemId) ?? null)
-      : null;
-    if (!item) {
-      return <ItemFormMissing />;
-    }
-    const measurement =
-      db.garmentMeasurements.find((candidate) => candidate.itemId === item.id) ??
-      null;
-    const existingImage =
-      db.itemImages.find(
-        (candidate) => candidate.itemId === item.id && candidate.isPrimary
-      ) ??
-      db.itemImages.find((candidate) => candidate.itemId === item.id) ??
-      null;
-    const existingTagImage =
-      db.itemImages.find(
-        (candidate) => candidate.itemId === item.id && !candidate.isPrimary
-      ) ?? null;
-
-    return (
-      <ItemFormEditor
-        key={item.id}
-        mode="edit"
-        item={item}
-        measurement={measurement}
-        existingImage={existingImage}
-        existingTagImage={existingTagImage}
-        unitPreference={db.profile.unitPreference}
-      />
-    );
   }
 
   return (
@@ -1802,7 +1852,99 @@ export function ItemForm({ mode, itemId }: ItemFormProps) {
       measurement={null}
       existingImage={null}
       existingTagImage={null}
-      unitPreference={db.profile.unitPreference}
+      unitPreference={profile?.unitPreference ?? "in"}
     />
   );
+}
+
+function EditItemFormLoader({ itemId }: { itemId?: string }) {
+  const { profile, loading: profileLoading } = useAuthProfile();
+  const [detail, setDetail] = useState<ItemDetailState>(() =>
+    itemId ? { status: "loading" } : { status: "missing" }
+  );
+  const [reloadCount, setReloadCount] = useState(0);
+
+  useEffect(() => {
+    if (!itemId) return;
+    let cancelled = false;
+
+    const load = async () => {
+      try {
+        const response = await fetch(`/api/closet/${itemId}`);
+        if (cancelled) return;
+        if (response.status === 404) {
+          setDetail({ status: "missing" });
+          return;
+        }
+        const data: unknown = await response.json().catch(() => null);
+        if (!response.ok) {
+          setDetail({
+            status: "error",
+            message:
+              extractApiError(data) ??
+              "We couldn't load this piece right now. Please try again.",
+          });
+          return;
+        }
+        const row = (data as { item?: ClosetItemRow } | null)?.item;
+        if (!row) {
+          setDetail({ status: "missing" });
+          return;
+        }
+        setDetail({ status: "ready", ...mapClosetItemDetail(row) });
+      } catch {
+        if (!cancelled) {
+          setDetail({
+            status: "error",
+            message:
+              "We couldn't reach the server to load this piece. Check your connection and try again.",
+          });
+        }
+      }
+    };
+
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, [itemId, reloadCount]);
+
+  if (!itemId || detail.status === "missing") {
+    return <ItemFormMissing />;
+  }
+
+  if (profileLoading || detail.status === "loading") {
+    return <ItemFormFallback />;
+  }
+
+  if (detail.status === "error") {
+    return (
+      <ItemFormLoadError
+        message={detail.message}
+        onRetry={() => {
+          setDetail({ status: "loading" });
+          setReloadCount((count) => count + 1);
+        }}
+      />
+    );
+  }
+
+  return (
+    <ItemFormEditor
+      key={detail.item.id}
+      mode="edit"
+      item={detail.item}
+      measurement={detail.measurement}
+      existingImage={detail.existingImage}
+      existingTagImage={detail.existingTagImage}
+      unitPreference={profile?.unitPreference ?? "in"}
+    />
+  );
+}
+
+export function ItemForm({ mode, itemId }: ItemFormProps) {
+  if (mode === "edit") {
+    return <EditItemFormLoader itemId={itemId} />;
+  }
+  return <CreateItemForm />;
 }

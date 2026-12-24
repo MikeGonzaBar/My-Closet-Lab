@@ -1,82 +1,22 @@
 import { createClient } from "@/lib/supabase/server";
-import { z } from "zod";
+import {
+  createWardrobeItemSchema,
+  listClosetQuerySchema,
+} from "@/features/closet/validation";
 
-const insertWardrobeItemSchema = z.object({
-  name: z.string().min(1, "Name is required"),
-  category: z.enum([
-    "tops",
-    "bottoms",
-    "outerwear",
-    "footwear",
-    "one-piece",
-    "accessories",
-    "base-layers",
-  ]),
-  subcategory: z.string().optional(),
-  color: z.string().optional(),
-  brand: z.string().optional(),
-  size: z.string().optional(),
-  fit: z.string().optional(),
-  fabric: z.string().optional(),
-  seasons: z
-    .array(
-      z.enum(["spring", "summer", "fall", "winter"])
-    )
-    .optional(),
-  styleTags: z.array(z.string()).optional(),
-  formality: z.enum(["casual", "smart-casual", "formal"]).optional(),
-  status: z
-    .enum(["available", "laundry", "repair", "packed", "archived"])
-    .optional(),
-  imageUrl: z.string().optional(),
-  imageAlt: z.string().optional(),
-  favorite: z.boolean().optional(),
-});
+function json(data: unknown, status: number): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
 
-const listSchema = z.object({
-  category: z
-    .enum([
-      "tops",
-      "bottoms",
-      "outerwear",
-      "footwear",
-      "one-piece",
-      "accessories",
-      "base-layers",
-    ])
-    .optional(),
-  availability: z
-    .enum(["all", "available", "laundry", "repair", "packed", "archived"])
-    .optional(),
-  sort: z.enum(["recent", "most-worn", "least-worn"]).optional(),
-  query: z.string().optional(),
-});
-
-interface WardrobeItemRow {
-  id: string;
-  user_id: string;
-  name: string;
-  category: string;
-  subcategory: string;
-  color: string;
-  brand: string;
-  size: string;
-  fit: string;
-  fabric: string;
-  seasons: string[];
-  style_tags: string[];
-  formality: string;
-  status: string;
-  image_url: string;
-  image_alt: string;
-  favorite: boolean;
-  wear_count: number;
-  last_worn_at: string | null;
-  archived_at: string | null;
-  created_at: string;
-  updated_at: string;
-  item_images: unknown;
-  garment_measurements: unknown;
+async function readJsonBody(request: Request): Promise<unknown | null> {
+  try {
+    return await request.json();
+  } catch {
+    return null;
+  }
 }
 
 export async function GET(request: Request) {
@@ -88,14 +28,11 @@ export async function GET(request: Request) {
   } = await supabase.auth.getUser();
 
   if (authError || !user) {
-    return new Response(JSON.stringify({ error: "Unauthorized" }), {
-      status: 401,
-      headers: { "Content-Type": "application/json" },
-    });
+    return json({ error: "Unauthorized" }, 401);
   }
 
   const url = new URL(request.url);
-  const parsed = listSchema.safeParse({
+  const parsed = listClosetQuerySchema.safeParse({
     category: url.searchParams.get("category") || undefined,
     availability: url.searchParams.get("availability") || undefined,
     sort: url.searchParams.get("sort") || undefined,
@@ -103,17 +40,12 @@ export async function GET(request: Request) {
   });
 
   if (!parsed.success) {
-    return new Response(JSON.stringify({ error: parsed.error.flatten() }), {
-      status: 422,
-      headers: { "Content-Type": "application/json" },
-    });
+    return json({ error: parsed.error.flatten() }, 422);
   }
 
   let query = supabase
     .from("wardrobe_items")
-    .select(
-      "*, item_images(*), garment_measurements(*)"
-    )
+    .select("*, item_images(*), garment_measurements(*)")
     .eq("user_id", user.id)
     .order("created_at", { ascending: false });
 
@@ -127,50 +59,58 @@ export async function GET(request: Request) {
       query = query.eq("status", parsed.data.availability);
     }
   }
-  if (parsed.data.query) {
-    query = query.ilike("name", `%${parsed.data.query}%`);
-  }
 
   const { data, error } = await query;
 
   if (error) {
-    return new Response(JSON.stringify({ error: error.message }), {
-      status: 500,
-      headers: { "Content-Type": "application/json" },
+    return json({ error: error.message }, 500);
+  }
+
+  // Search runs in JS so every descriptive field (brand, color, fabric, fit,
+  // size, subcategory, name) is matched consistently without PostgREST filter
+  // syntax leaking user input.
+  let items = data ?? [];
+  const search = parsed.data.query?.trim().toLowerCase();
+  if (search) {
+    items = items.filter((row: Record<string, unknown>) => {
+      const haystack = [
+        row.name,
+        row.brand,
+        row.color,
+        row.fabric,
+        row.subcategory,
+        row.fit,
+        row.size,
+      ]
+        .filter((value): value is string => typeof value === "string")
+        .join(" ")
+        .toLowerCase();
+      return haystack.includes(search);
     });
   }
 
-  // Apply search across brand/color/etc. server-side (PostgREST ilike on name only).
-  let items = data ?? [];
-  if (parsed.data.query) {
-    const q = parsed.data.query.toLowerCase();
-    items = items.filter(
-      (item: WardrobeItemRow) =>
-        [item.brand, item.color, item.subcategory, item.fit, item.size, item.fabric]
-          .join(" ")
-          .toLowerCase()
-          .includes(q) ||
-        item.name.toLowerCase().includes(q)
+  if (parsed.data.sort) {
+    const sort = parsed.data.sort;
+    items = [...items].sort(
+      (a: Record<string, unknown>, b: Record<string, unknown>) => {
+        const aCount = typeof a.wear_count === "number" ? a.wear_count : 0;
+        const bCount = typeof b.wear_count === "number" ? b.wear_count : 0;
+        const aCreated = typeof a.created_at === "string" ? a.created_at : "";
+        const bCreated = typeof b.created_at === "string" ? b.created_at : "";
+        if (sort === "most-worn") {
+          return bCount - aCount || bCreated.localeCompare(aCreated);
+        }
+        if (sort === "least-worn") {
+          const aName = typeof a.name === "string" ? a.name : "";
+          const bName = typeof b.name === "string" ? b.name : "";
+          return aCount - bCount || aName.localeCompare(bName);
+        }
+        return bCreated.localeCompare(aCreated);
+      }
     );
   }
 
-  // Sort server-side if not already ordered by created_at
-  if (parsed.data.sort) {
-    items = [...items].sort((a: WardrobeItemRow, b: WardrobeItemRow) => {
-      if (parsed.data!.sort === "most-worn") {
-        return (b.wear_count ?? 0) - (a.wear_count ?? 0) || b.created_at.localeCompare(a.created_at);
-      }
-      if (parsed.data!.sort === "least-worn") {
-        return (a.wear_count ?? 0) - (b.wear_count ?? 0) || a.name.localeCompare(b.name);
-      }
-      return b.created_at.localeCompare(a.created_at);
-    });
-  }
-
-  return new Response(JSON.stringify({ items }), {
-    status: 200,
-    headers: { "Content-Type": "application/json" },
-  });
+  return json({ items }, 200);
 }
 
 export async function POST(request: Request) {
@@ -182,61 +122,172 @@ export async function POST(request: Request) {
   } = await supabase.auth.getUser();
 
   if (authError || !user) {
-    return new Response(JSON.stringify({ error: "Unauthorized" }), {
-      status: 401,
-      headers: { "Content-Type": "application/json" },
-    });
+    return json({ error: "Unauthorized" }, 401);
   }
 
-  const body = await request.json();
-  const parsed = insertWardrobeItemSchema.safeParse(body);
+  const body = await readJsonBody(request);
+  if (body === null) {
+    return json({ error: "Invalid JSON body" }, 400);
+  }
 
+  const parsed = createWardrobeItemSchema.safeParse(body);
   if (!parsed.success) {
-    return new Response(JSON.stringify({ error: parsed.error.flatten() }), {
-      status: 422,
-      headers: { "Content-Type": "application/json" },
+    return json({ error: parsed.error.flatten() }, 422);
+  }
+
+  const userId = user.id;
+  const input = parsed.data;
+  const now = new Date().toISOString();
+  const itemId = crypto.randomUUID();
+  const status = input.status ?? "available";
+  const primary = input.primaryImage;
+  const tag = input.tagImage ?? null;
+  const garmentMeasurement = input.garmentMeasurement ?? null;
+
+  const insertRow: Record<string, unknown> = {
+    id: itemId,
+    user_id: userId,
+    name: input.name,
+    category: input.category,
+    subcategory: input.subcategory ?? "",
+    color: input.color ?? "",
+    brand: input.brand ?? "",
+    size: input.size ?? "",
+    fit: input.fit ?? "",
+    fabric: input.fabric ?? "",
+    seasons: input.seasons ?? [],
+    style_tags: input.styleTags ?? [],
+    formality: input.formality ?? "casual",
+    status,
+    image_url: primary?.url ?? input.imageUrl ?? "",
+    image_alt: primary?.alt ?? input.imageAlt ?? "",
+    favorite: input.favorite ?? false,
+    wear_count: 0,
+    last_worn_at: null,
+    archived_at: status === "archived" ? now : null,
+    created_at: now,
+    updated_at: now,
+  };
+
+  const imageRows: Record<string, unknown>[] = [];
+  if (primary) {
+    imageRows.push({
+      user_id: userId,
+      item_id: itemId,
+      storage_path: primary.storagePath ?? `local/${itemId}/primary`,
+      url: primary.url,
+      alt: primary.alt ?? input.imageAlt ?? input.name,
+      is_primary: true,
+      width: primary.width ?? null,
+      height: primary.height ?? null,
+      created_at: now,
+    });
+  }
+  if (tag) {
+    imageRows.push({
+      user_id: userId,
+      item_id: itemId,
+      storage_path: tag.storagePath ?? `local/${itemId}/tag`,
+      url: tag.url,
+      alt: tag.alt ?? `Care label photo for ${input.name}`,
+      is_primary: false,
+      width: tag.width ?? null,
+      height: tag.height ?? null,
+      created_at: now,
     });
   }
 
-  const now = new Date().toISOString();
-  const {
-    data: item,
-    error: itemError,
-  } = await supabase
+  const measurementRow: Record<string, unknown> | null = garmentMeasurement
+    ? {
+        user_id: userId,
+        item_id: itemId,
+        unit: garmentMeasurement.unit,
+        chest: garmentMeasurement.chest ?? null,
+        waist: garmentMeasurement.waist ?? null,
+        length: garmentMeasurement.length ?? null,
+        inseam: garmentMeasurement.inseam ?? null,
+        sleeve: garmentMeasurement.sleeve ?? null,
+        shoulder: garmentMeasurement.shoulder ?? null,
+        notes: garmentMeasurement.notes ?? null,
+        created_at: now,
+      }
+    : null;
+
+  // Deterministic multi-step write with compensation: a failed child insert
+  // deletes the newly created item (cascading to any rows already written) so
+  // the UI never reports a partially saved piece as a success.
+  async function rollbackCreate(): Promise<boolean> {
+    const { error: rollbackError } = await supabase
+      .from("wardrobe_items")
+      .delete()
+      .eq("id", itemId)
+      .eq("user_id", userId);
+    return !rollbackError;
+  }
+
+  const { data: insertedItem, error: itemError } = await supabase
     .from("wardrobe_items")
-    .insert({
-      user_id: user.id,
-      name: parsed.data.name,
-      category: parsed.data.category,
-      subcategory: parsed.data.subcategory ?? "",
-      color: parsed.data.color ?? "",
-      brand: parsed.data.brand ?? "",
-      size: parsed.data.size ?? "",
-      fit: parsed.data.fit ?? "",
-      fabric: parsed.data.fabric ?? "",
-      seasons: parsed.data.seasons ?? [],
-      style_tags: parsed.data.styleTags ?? [],
-      formality: parsed.data.formality ?? "casual",
-      status: parsed.data.status ?? "available",
-      image_url: parsed.data.imageUrl ?? "",
-      image_alt: parsed.data.imageAlt ?? "",
-      favorite: parsed.data.favorite ?? false,
-      wear_count: 0,
-      created_at: now,
-      updated_at: now,
-    })
+    .insert(insertRow)
     .select()
     .single();
 
-  if (itemError) {
-    return new Response(JSON.stringify({ error: itemError.message }), {
-      status: 500,
-      headers: { "Content-Type": "application/json" },
-    });
+  if (itemError || !insertedItem) {
+    return json(
+      { error: `Could not save item: ${itemError?.message ?? "unknown error"}` },
+      500
+    );
   }
 
-  return new Response(JSON.stringify({ item }), {
-    status: 201,
-    headers: { "Content-Type": "application/json" },
-  });
+  let insertedImages: unknown[] = [];
+  if (imageRows.length > 0) {
+    const { data: images, error: imagesError } = await supabase
+      .from("item_images")
+      .insert(imageRows)
+      .select();
+    if (imagesError) {
+      const rolledBack = await rollbackCreate();
+      return json(
+        {
+          error: `Could not save item photos: ${imagesError.message}${
+            rolledBack ? "" : " Some changes may not have been rolled back."
+          }`,
+          rolledBack,
+        },
+        500
+      );
+    }
+    insertedImages = images ?? [];
+  }
+
+  let insertedMeasurements: unknown[] = [];
+  if (measurementRow) {
+    const { data: measurements, error: measurementError } = await supabase
+      .from("garment_measurements")
+      .insert(measurementRow)
+      .select();
+    if (measurementError) {
+      const rolledBack = await rollbackCreate();
+      return json(
+        {
+          error: `Could not save garment measurements: ${measurementError.message}${
+            rolledBack ? "" : " Some changes may not have been rolled back."
+          }`,
+          rolledBack,
+        },
+        500
+      );
+    }
+    insertedMeasurements = measurements ?? [];
+  }
+
+  return json(
+    {
+      item: {
+        ...insertedItem,
+        item_images: insertedImages,
+        garment_measurements: insertedMeasurements,
+      },
+    },
+    201
+  );
 }
