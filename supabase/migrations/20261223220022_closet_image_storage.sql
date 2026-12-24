@@ -1,0 +1,43 @@
+insert into storage.buckets (id, name, public)
+values ('closet-images', 'closet-images', false)
+on conflict (id) do nothing;
+
+create policy "Users can view their closet images"
+  on storage.objects
+  for select
+  to authenticated
+  using (
+    bucket_id = 'closet-images'
+    and (storage.foldername(name))[1] = (select auth.uid()::text)
+  );
+
+create policy "Users can upload their closet images"
+  on storage.objects
+  for insert
+  to authenticated
+  with check (
+    bucket_id = 'closet-images'
+    and (storage.foldername(name))[1] = (select auth.uid()::text)
+  );
+
+create policy "Users can update their closet images"
+  on storage.objects
+  for update
+  to authenticated
+  using (
+    bucket_id = 'closet-images'
+    and (storage.foldername(name))[1] = (select auth.uid()::text)
+  )
+  with check (
+    bucket_id = 'closet-images'
+    and (storage.foldername(name))[1] = (select auth.uid()::text)
+  );
+
+create policy "Users can delete their closet images"
+  on storage.objects
+  for delete
+  to authenticated
+  using (
+    bucket_id = 'closet-images'
+    and (storage.foldername(name))[1] = (select auth.uid()::text)
+  );

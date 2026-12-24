@@ -9,10 +9,22 @@ import { countPieces } from "@/features/home/selectors";
 import { SIDEBAR_NAV } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
 
-export function AppSidebar() {
+export function AppSidebar({
+  initialDisplayName,
+}: {
+  initialDisplayName?: string | null;
+}) {
   const pathname = usePathname();
   const db = useMockDatabase();
   const pieceCount = countPieces(db);
+  const displayName = initialDisplayName?.trim() || db.profile.displayName;
+  const initials =
+    displayName
+      .trim()
+      .split(/\s+/)
+      .slice(0, 2)
+      .map((part) => part[0]?.toUpperCase() ?? "")
+      .join("") || "MC";
 
   return (
     <aside className="sticky top-0 hidden h-dvh w-60 shrink-0 flex-col justify-between overflow-y-auto border-r border-outline-variant bg-surface-container-low p-6 lg:flex">
@@ -62,14 +74,14 @@ export function AppSidebar() {
             aria-hidden="true"
             className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-secondary-container text-label-md text-on-secondary-container"
           >
-            {db.profile.initials}
+            {initials}
           </span>
           <span className="flex min-w-0 flex-col">
             <span className="truncate text-label-lg text-on-surface transition-colors group-hover:text-primary">
-              {db.profile.displayName}
+              {displayName}
             </span>
             <span className="truncate text-label-sm text-on-surface-variant">
-              {pieceCount} {pieceCount === 1 ? "piece" : "pieces"} · Saved locally
+              {pieceCount} {pieceCount === 1 ? "piece" : "pieces"} · Your closet
             </span>
           </span>
         </Link>

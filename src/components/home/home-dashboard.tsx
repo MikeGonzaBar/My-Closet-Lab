@@ -15,6 +15,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { useMockDatabase } from "@/data/hooks";
+import { useAuthProfile } from "@/features/profile/use-auth-profile";
 import { getWardrobeSnapshot } from "@/features/home/selectors";
 import { outfitsRepository } from "@/features/outfits/repository";
 import {
@@ -43,6 +44,7 @@ function wornSummary(view: OutfitView): string {
 
 export function HomeDashboard() {
   const db = useMockDatabase();
+  const { profile } = useAuthProfile();
   const now = new Date();
 
   useEffect(() => {
@@ -54,7 +56,8 @@ export function HomeDashboard() {
   const snapshot = getWardrobeSnapshot(db, now);
   const recentlyWorn = getRecentlyWornOutfits(db, 2, now);
 
-  const firstName = db.profile.displayName.split(" ")[0] ?? db.profile.displayName;
+  const firstName =
+    profile?.displayName.split(" ")[0] ?? db.profile.displayName;
   const outfitCount = daily?.outfits.length ?? 0;
 
   const handleWearToday = () => {

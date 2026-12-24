@@ -3,6 +3,23 @@ import { AppSidebar } from "@/components/layout/app-sidebar";
 import { MobileBottomNav } from "@/components/layout/mobile-bottom-nav";
 import { MobileHeader } from "@/components/layout/mobile-header";
 import { StoreHydrator } from "@/components/layout/store-hydrator";
+import { createClient } from "@/lib/supabase/server";
+import { connection } from "next/server";
+
+async function AuthenticatedSidebar() {
+  await connection();
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  const metadata = user?.user_metadata ?? {};
+  const displayName =
+    (typeof metadata.display_name === "string" && metadata.display_name.trim()) ||
+    user?.email?.split("@")[0] ||
+    null;
+
+  return <AppSidebar initialDisplayName={displayName} />;
+}
 
 /** Static shell fallbacks so runtime pathname reads never block prerendering. */
 function SidebarFallback() {
@@ -55,7 +72,7 @@ export default function DashboardLayout({
     <div className="flex min-h-dvh w-full bg-background">
       <StoreHydrator />
       <Suspense fallback={<SidebarFallback />}>
-        <AppSidebar />
+        <AuthenticatedSidebar />
       </Suspense>
       <div className="flex min-h-dvh min-w-0 flex-1 flex-col">
         <Suspense fallback={<MobileHeaderFallback />}>

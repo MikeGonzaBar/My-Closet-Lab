@@ -1,10 +1,12 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { BrandMark } from "@/components/layout/brand-mark";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { createClient } from "@/lib/supabase/client";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -12,14 +14,24 @@ export default function LoginPage() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
 
-  const signIn = (event: React.FormEvent<HTMLFormElement>) => {
+  const signIn = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!email.trim() || !password.trim()) {
       setError("Enter your email and password.");
       return;
     }
     setError(null);
+    const supabase = createClient();
+    const { error: signInError } = await supabase.auth.signInWithPassword({
+      email,
+      password,
+    });
+    if (signInError) {
+      setError(signInError.message);
+      return;
+    }
     router.push("/");
+    router.refresh();
   };
 
   return (
@@ -67,6 +79,15 @@ export default function LoginPage() {
         >
           Continue with demo session
         </button>
+        <p className="mt-5 text-center text-body-sm text-on-surface-variant">
+          Need an account?{" "}
+          <Link
+            href="/register"
+            className="text-primary hover:underline hover:underline-offset-4"
+          >
+            Register
+          </Link>
+        </p>
       </section>
     </main>
   );
