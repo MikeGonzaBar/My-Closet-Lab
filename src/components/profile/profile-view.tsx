@@ -13,11 +13,9 @@ import { Input } from "@/components/ui/input";
 import { Modal } from "@/components/ui/modal";
 import { Select } from "@/components/ui/select";
 import {
-  convertLength,
-  kgToLb,
-  lbToKg,
+  inToCm,
   lengthFromCm,
-  lengthToCm,
+  roundTo,
   weightFromKg,
 } from "@/lib/units";
 import type { Unit } from "@/types/domain";
@@ -53,26 +51,28 @@ export function ProfileView({ initialProfile }: { initialProfile: AuthProfile })
   const [email, setEmail] = useState(initialProfile.email);
   const [location, setLocation] = useState(initialProfile.location);
   const [units, setUnits] = useState<Unit>(initialProfile.unitPreference);
-  const [height, setHeight] = useState(() =>
-    initialProfile.heightCm != null
-      ? lengthFromCm(initialProfile.heightCm, initialProfile.unitPreference).toFixed(1)
-      : ""
-  );
-  const [weight, setWeight] = useState(() =>
-    initialProfile.weightKg != null
-      ? weightFromKg(initialProfile.weightKg, initialProfile.unitPreference).toFixed(1)
-      : ""
-  );
-  const [chest, setChest] = useState(() =>
-    initialProfile.chestCm != null
-      ? lengthFromCm(initialProfile.chestCm, initialProfile.unitPreference).toFixed(1)
-      : ""
-  );
-  const [waist, setWaist] = useState(() =>
-    initialProfile.waistCm != null
-      ? lengthFromCm(initialProfile.waistCm, initialProfile.unitPreference).toFixed(1)
-      : ""
-  );
+  // Canonical values are always stored in cm/kg; unit toggling only changes
+  // the display, never the stored value, so conversions never compound.
+  const [heightCm, setHeightCm] = useState<number | null>(initialProfile.heightCm ?? null);
+  const [weightKg, setWeightKg] = useState<number | null>(initialProfile.weightKg ?? null);
+  const [chestCm, setChestCm] = useState<number | null>(initialProfile.chestCm ?? null);
+  const [waistCm, setWaistCm] = useState<number | null>(initialProfile.waistCm ?? null);
+  const [measurementError, setMeasurementError] = useState<string | null>(null);
+
+  /** Parse a user-entered display value into canonical cm/kg, or null if blank. */
+  const parseMeasurement = (value: string, unit: Unit): number | null => {
+    const trimmed = value.trim();
+    if (trimmed === "") return null;
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed) || parsed <= 0) return null;
+    return unit === "in" ? inToCm(parsed, 2) : roundTo(parsed, 2);
+  };
+
+  /** Derived display strings for the current unit. */
+  const heightDisplay = heightCm == null ? "" : lengthFromCm(heightCm, units).toFixed(1);
+  const weightDisplay = weightKg == null ? "" : weightFromKg(weightKg, units).toFixed(1);
+  const chestDisplay = chestCm == null ? "" : lengthFromCm(chestCm, units).toFixed(1);
+  const waistDisplay = waistCm == null ? "" : lengthFromCm(waistCm, units).toFixed(1);
   const [preferredStyles, setPreferredStyles] = useState(
     initialProfile.preferredStyles
   );
@@ -210,63 +210,57 @@ export function ProfileView({ initialProfile }: { initialProfile: AuthProfile })
 
   const changeUnits = (nextUnit: Unit) => {
     if (nextUnit === units) return;
-    const convertValue = (value: string) => {
-      const parsed = Number(value);
-      return Number.isFinite(parsed)
-        ? convertLength(parsed, units, nextUnit).toFixed(1)
-        : value;
-    };
-    const parsedWeight = Number(weight);
-    if (Number.isFinite(parsedWeight)) {
-      setWeight(
-        (units === "in" ? lbToKg(parsedWeight) : kgToLb(parsedWeight)).toFixed(1)
-      );
-    }
-    setHeight(convertValue(height));
-    setChest(convertValue(chest));
-    setWaist(convertValue(waist));
     setUnits(nextUnit);
   };
 
   const saveMeasurements = async () => {
-    const optionalNumber = (value: string) =>
-      value.trim() === "" ? null : Number(value);
-    const heightValue = optionalNumber(height);
-    const weightValue = optionalNumber(weight);
-    const chestValue = optionalNumber(chest);
-    const waistValue = optionalNumber(waist);
+    setMeasurementError(null);
+    const heightCmVal = parseMeasurement(heightDisplay, units);
+    const weightKgVal = parseMeasurement(weightDisplay, units);
+    const chestCmVal = parseMeasurement(chestDisplay, units);
+    const waistCmVal = parseMeasurement(waistDisplay, units);
+
+    // Reject blank-but-non-empty strings (e.g. "abc", "-5", "0") that parseMeasurement
+    // could not convert, plus any stored canonical value that is not positive.
+    const invalidFields: string[] = [];
+    if (heightDisplay.trim() !== "" && heightCmVal == null) invalidFields.push("Height");
+    if (weightDisplay.trim() !== "" && weightKgVal == null) invalidFields.push("Weight");
+    if (chestDisplay.trim() !== "" && chestCmVal == null) invalidFields.push("Chest");
+    if (waistDisplay.trim() !== "" && waistCmVal == null) invalidFields.push("Waist");
+    if (invalidFields.length > 0) {
+      setMeasurementError(
+        `Enter a positive number for: ${invalidFields.join(", ")}.`
+      );
+      return;
+    }
+    if (
+      (heightCmVal != null && heightCmVal <= 0) ||
+      (weightKgVal != null && weightKgVal <= 0) ||
+      (chestCmVal != null && chestCmVal <= 0) ||
+      (waistCmVal != null && waistCmVal <= 0)
+    ) {
+      setMeasurementError("Measurements must be greater than zero.");
+      return;
+    }
+
     profileRepository.addBodyMeasurement({
       recordedAt: new Date().toISOString(),
       unit: units,
-      heightCm: heightValue == null ? null : lengthToCm(heightValue, units),
-      weightKg:
-        weightValue == null
-          ? null
-          : units === "in"
-            ? lbToKg(weightValue)
-            : weightValue,
-      chestCm: chestValue == null ? null : lengthToCm(chestValue, units),
-      waistCm: waistValue == null ? null : lengthToCm(waistValue, units),
+      heightCm: heightCmVal,
+      weightKg: weightKgVal,
+      chestCm: chestCmVal,
+      waistCm: waistCmVal,
       hipCm: null,
       inseamCm: null,
       shoulderCm: null,
       notes: "Updated from Profile & Settings.",
     });
-    const heightCm = heightValue == null ? null : lengthToCm(heightValue, units);
-    const weightKg =
-      weightValue == null
-        ? null
-        : units === "in"
-          ? lbToKg(weightValue)
-          : weightValue;
-    const chestCm = chestValue == null ? null : lengthToCm(chestValue, units);
-    const waistCm = waistValue == null ? null : lengthToCm(waistValue, units);
     const supabase = createClient();
     const {
       data: { user },
     } = await supabase.auth.getUser();
     if (!user) {
-      setNotice("Could not save measurements: you are not signed in.");
+      setMeasurementError("Could not save measurements: you are not signed in.");
       return;
     }
     const { error: tableError } = await supabase
@@ -274,27 +268,30 @@ export function ProfileView({ initialProfile }: { initialProfile: AuthProfile })
       .insert({
         user_id: user.id,
         unit: units,
-        height_cm: heightCm,
-        weight_kg: weightKg,
-        chest_cm: chestCm,
-        waist_cm: waistCm,
+        height_cm: heightCmVal,
+        weight_kg: weightKgVal,
+        chest_cm: chestCmVal,
+        waist_cm: waistCmVal,
         notes: "Updated from Profile & Settings.",
       });
     const { error } = await supabase.auth.updateUser({
       data: {
         unit_preference: units,
-        height_cm: heightCm,
-        weight_kg: weightKg,
-        chest_cm: chestCm,
-        waist_cm: waistCm,
+        height_cm: heightCmVal,
+        weight_kg: weightKgVal,
+        chest_cm: chestCmVal,
+        waist_cm: waistCmVal,
       },
     });
-    setNotice(
+    setMeasurementError(
       tableError || error
         ? `Could not save measurements: ${(tableError ?? error)?.message}`
-        : "Body measurements saved."
+        : null
     );
-    if (!tableError && !error) router.refresh();
+    if (!tableError && !error) {
+      setNotice("Body measurements saved.");
+      router.refresh();
+    }
   };
 
   return (
@@ -458,28 +455,31 @@ export function ProfileView({ initialProfile }: { initialProfile: AuthProfile })
               <MeasurementInput
                 label="Height"
                 suffix={units}
-                value={height}
-                onChange={setHeight}
+                value={heightDisplay}
+                onChange={(value) => setHeightCm(parseMeasurement(value, units))}
               />
               <MeasurementInput
                 label="Weight"
                 suffix={units === "in" ? "lb" : "kg"}
-                value={weight}
-                onChange={setWeight}
+                value={weightDisplay}
+                onChange={(value) => setWeightKg(parseMeasurement(value, units))}
               />
               <MeasurementInput
                 label="Chest"
                 suffix={units}
-                value={chest}
-                onChange={setChest}
+                value={chestDisplay}
+                onChange={(value) => setChestCm(parseMeasurement(value, units))}
               />
               <MeasurementInput
                 label="Waist"
                 suffix={units}
-                value={waist}
-                onChange={setWaist}
+                value={waistDisplay}
+                onChange={(value) => setWaistCm(parseMeasurement(value, units))}
               />
             </div>
+            {measurementError ? (
+              <p className="mt-2 text-label-sm text-error">{measurementError}</p>
+            ) : null}
             <Button className="mt-4 w-full" onClick={saveMeasurements}>
               Save measurement record
             </Button>
