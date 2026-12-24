@@ -2,6 +2,7 @@
 
 import {
   useCallback,
+  useEffect,
   useMemo,
   useState,
 } from "react";
@@ -20,8 +21,6 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import { Chip } from "@/components/ui/chip";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
-import { useMockDatabase } from "@/data/hooks";
-import { closetRepository } from "@/features/closet/repository";
 import {
   filterClosetItems,
   getCategoryCounts,
@@ -38,14 +37,89 @@ import {
   type SortOption,
 } from "@/lib/catalog";
 import { cn } from "@/lib/utils";
-import type { WardrobeItem } from "@/types/domain";
+import type { GarmentMeasurement, WardrobeItem } from "@/types/domain";
+
+interface ClosetItemRow {
+  id: string;
+  user_id: string;
+  name: string;
+  category: string;
+  subcategory: string;
+  color: string;
+  brand: string;
+  size: string;
+  fit: string;
+  fabric: string;
+  seasons: string[];
+  style_tags: string[];
+  formality: string;
+  status: string;
+  image_url: string;
+  image_alt: string;
+  favorite: boolean;
+  wear_count: number;
+  last_worn_at: string | null;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+  item_images: unknown;
+  garment_measurements: unknown;
+}
+
+function mapClosetItem(row: ClosetItemRow): WardrobeItem {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    name: row.name,
+    category: row.category as WardrobeItem["category"],
+    subcategory: row.subcategory,
+    color: row.color,
+    brand: row.brand,
+    size: row.size,
+    fit: row.fit,
+    fabric: row.fabric,
+    seasons: row.seasons as WardrobeItem["seasons"],
+    styleTags: row.style_tags as string[],
+    formality: row.formality as WardrobeItem["formality"],
+    status: row.status as WardrobeItem["status"],
+    imageUrl: row.image_url,
+    imageAlt: row.image_alt,
+    favorite: row.favorite,
+    wearCount: row.wear_count,
+    lastWornAt: row.last_worn_at,
+    archivedAt: row.archived_at,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function mapClosetMeasurement(row: unknown): GarmentMeasurement | null {
+  if (!row || typeof row !== "object") return null;
+  const r = row as Record<string, unknown>;
+  return {
+    id: String(r.id ?? ""),
+    userId: String(r.user_id ?? ""),
+    itemId: String(r.item_id ?? ""),
+    unit: (r.unit as GarmentMeasurement["unit"]) ?? "cm",
+    chest: r.chest == null ? null : Number(r.chest),
+    waist: r.waist == null ? null : Number(r.waist),
+    length: r.length == null ? null : Number(r.length),
+    inseam: r.inseam == null ? null : Number(r.inseam),
+    sleeve: r.sleeve == null ? null : Number(r.sleeve),
+    shoulder: r.shoulder == null ? null : Number(r.shoulder),
+    notes: r.notes == null ? null : String(r.notes),
+    createdAt: String(r.created_at ?? ""),
+  };
+}
 
 export function ClosetView() {
-  const db = useMockDatabase();
   const router = useRouter();
   const searchParams = useSearchParams();
-  const items = db.wardrobeItems;
-
+  const [items, setItems] = useState<WardrobeItem[]>([]);
+  const [measurementsByItem, setMeasurementsByItem] = useState<
+    Record<string, GarmentMeasurement>
+  >({});
+  const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState<CategoryFilter>("all");
   const [availability, setAvailability] =
@@ -54,11 +128,47 @@ export function ClosetView() {
   const [previewEmpty, setPreviewEmpty] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(() => {
-    // Keep the raw query id so deep links survive hydration; the modal simply
-    // opens once that item exists in the local store.
     const itemParam = searchParams.get("item");
     return itemParam || null;
   });
+
+  const fetchCloset = useCallback(async () => {
+    setLoading(true);
+    try {
+      const params = new URLSearchParams();
+      if (availability !== "all") params.set("availability", availability);
+      if (category !== "all") params.set("category", category);
+      if (query) params.set("query", query);
+      if (sort !== "recent") params.set("sort", sort);
+
+      const response = await fetch(`/api/closet?${params.toString()}`);
+      if (!response.ok) throw new Error("Failed to load closet");
+      const data = await response.json();
+      const rows: ClosetItemRow[] = data.items ?? [];
+      const mapped: WardrobeItem[] = rows.map(mapClosetItem);
+      const measurements: Record<string, GarmentMeasurement> = {};
+      for (const row of rows) {
+        const m = row.garment_measurements as unknown[];
+        if (m && m.length > 0) {
+          const mappedM = mapClosetMeasurement(m[0]);
+          if (mappedM) measurements[row.id] = mappedM;
+        }
+      }
+      setItems(mapped);
+      setMeasurementsByItem(measurements);
+    } catch {
+      // Error handled by loading state + empty fallback.
+    } finally {
+      setLoading(false);
+    }
+  }, [query, category, availability, sort]);
+
+  useEffect(() => {
+    const load = async () => {
+      await fetchCloset();
+    };
+    load();
+  }, [fetchCloset]);
 
   const summary = useMemo(() => getClosetSummary(items), [items]);
   const presentCategories = useMemo(
@@ -76,11 +186,7 @@ export function ClosetView() {
   );
 
   const selectedItem = getItemById(items, selectedId);
-  const selectedMeasurement = selectedItem
-    ? (db.garmentMeasurements.find(
-        (measurement) => measurement.itemId === selectedItem.id
-      ) ?? null)
-    : null;
+  const selectedMeasurement = selectedId ? measurementsByItem[selectedId] ?? null : null;
   const hasFilters =
     query.trim() !== "" || category !== "all" || availability !== "all";
   const showEmptyState = previewEmpty || summary.activeCount === 0;
@@ -113,27 +219,68 @@ export function ClosetView() {
   }, [router, searchParams]);
 
   const handleArchive = useCallback(
-    (item: WardrobeItem) => {
-      closetRepository.archiveItem(item.id);
-      closeModal();
-      setNotice(`${item.name} moved to archive.`);
+    async (item: WardrobeItem) => {
+      try {
+        const response = await fetch(`/api/closet/${item.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status: "archived" }),
+        });
+        if (!response.ok) throw new Error("Failed to archive item");
+        await fetchCloset();
+        closeModal();
+        setNotice(`${item.name} moved to archive.`);
+      } catch (err) {
+        setNotice(err instanceof Error ? err.message : "Failed to archive item");
+      }
     },
-    [closeModal]
+    [closeModal, fetchCloset]
   );
 
   const handleRestore = useCallback(
-    (item: WardrobeItem) => {
-      closetRepository.restoreItem(item.id);
-      closeModal();
-      setNotice(`${item.name} restored to your wardrobe.`);
+    async (item: WardrobeItem) => {
+      try {
+        const response = await fetch(`/api/closet/${item.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status: "available" }),
+        });
+        if (!response.ok) throw new Error("Failed to restore item");
+        await fetchCloset();
+        closeModal();
+        setNotice(`${item.name} restored to your wardrobe.`);
+      } catch (err) {
+        setNotice(err instanceof Error ? err.message : "Failed to restore item");
+      }
     },
-    [closeModal]
+    [closeModal, fetchCloset]
   );
 
   const showNoResults = !showEmptyState && filtered.length === 0;
 
   return (
-    <div className="mx-auto flex w-full max-w-6xl flex-col gap-6 px-4 pb-28 pt-6 sm:px-6 lg:gap-7 lg:px-8 lg:py-9 lg:pb-12">
+    <>
+      {loading ? (
+        <div
+          aria-hidden="true"
+          className="mx-auto flex w-full max-w-6xl flex-col gap-6 px-4 pb-28 pt-6 sm:px-6 lg:gap-7 lg:px-8 lg:py-9 lg:pb-12"
+        >
+          <div className="flex flex-col gap-2">
+            <div className="h-8 w-40 rounded-[8px] bg-surface-container" />
+            <div className="h-4 w-64 rounded-[4px] bg-surface-container" />
+          </div>
+          <div className="h-[118px] w-full rounded-[12px] border border-outline-variant bg-surface-container-low" />
+          <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
+            {Array.from({ length: 5 }).map((_, index) => (
+              <div
+                key={index}
+                className="aspect-[3/4] rounded-[12px] border border-outline-variant bg-surface-container-low"
+              />
+            ))}
+          </div>
+        </div>
+      ) : (
+        <div className="mx-auto flex w-full max-w-6xl flex-col gap-6 px-4 pb-28 pt-6 sm:px-6 lg:gap-7 lg:px-8 lg:py-9 lg:pb-12">
       {/* Page header */}
       <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
         <div className="flex flex-col gap-1">
@@ -359,5 +506,7 @@ export function ClosetView() {
         </div>
       ) : null}
     </div>
+    )}
+    </>
   );
 }
