@@ -6,10 +6,10 @@ import {
 } from "../config";
 import { AIProviderError } from "../errors";
 import {
-  garmentAnalysisSuggestionSchema,
-  outfitExplanationSchema,
-  stylingRequestInterpretationSchema,
-} from "../schemas";
+  normalizeGarmentAnalysis,
+  normalizeOutfitExplanation,
+  normalizeStylingRequest,
+} from "../normalize";
 import type {
   AIProvider,
   GarmentAnalysisInput,
@@ -210,45 +210,53 @@ export class OpenAIProvider implements AIProvider {
   }
 
   private parseJson(content: string): unknown {
-    return JSON.parse(content.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, ""));
+    try {
+      return JSON.parse(
+        content.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "")
+      );
+    } catch (error) {
+      throw new AIProviderError("OpenAI returned malformed JSON.", {
+        code: "invalid_response",
+        retryable: false,
+        cause: error,
+      });
+    }
   }
 
   async analyzeGarment(
     input: GarmentAnalysisInput
   ): Promise<GarmentAnalysisSuggestion> {
-    const output = garmentAnalysisSuggestionSchema.parse(
+    return normalizeGarmentAnalysis(
       this.parseJson(
         await this.complete(
           `Analyze this garment and return editable suggestion fields: ${JSON.stringify(input)}`
         )
       )
     );
-    return { ...output, requiresReview: true };
   }
 
   async interpretStylingRequest(
     input: StylingRequestInput
   ): Promise<StylingRequestInterpretation> {
-    const output = stylingRequestInterpretationSchema.parse(
+    return normalizeStylingRequest(
       this.parseJson(
         await this.complete(
           `Interpret this styling request and return editable constraints: ${JSON.stringify(input)}`
         )
-      )
+      ),
+      input.availableItemIds
     );
-    return { ...output, requiresReview: true };
   }
 
   async explainOutfit(
     input: OutfitExplanationInput
   ): Promise<OutfitExplanation> {
-    const output = outfitExplanationSchema.parse(
+    return normalizeOutfitExplanation(
       this.parseJson(
         await this.complete(
           `Explain this outfit and return editable text: ${JSON.stringify(input)}`
         )
       )
     );
-    return { ...output, requiresReview: true };
   }
 }

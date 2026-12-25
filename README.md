@@ -80,7 +80,7 @@ Open `http://localhost:3000`. New signups receive profile/preferences rows throu
 | `pnpm lint` | Run ESLint |
 | `pnpm exec tsc --noEmit` | Type-check |
 | `pnpm build` / `pnpm start` | Production build / serve |
-| `pnpm test:unit` | AI configuration, provider selection/fallback, timeout/retry unit tests (no server or keys needed) |
+| `pnpm test:unit` | AI configuration, provider selection/fallback, timeout/retry, output sanitization, and failure-state unit tests (no server or keys needed) |
 | `pnpm test` | Live integration API/Storage/RLS matrix (see below) |
 | `pnpm test:e2e` | Headless browser smoke flow for `/profile` (see below) |
 
@@ -88,7 +88,9 @@ Open `http://localhost:3000`. New signups receive profile/preferences rows throu
 
 AI calls are optional and server-only. `getAIProvider()` selects `openai` only when `AI_PROVIDER=openai` and a non-empty `AI_API_KEY` (or `OPENAI_API_KEY`) is configured; otherwise it returns the deterministic mock provider. Requests retry timeouts, network failures, `408`, `429`, and `5xx` responses with bounded exponential backoff, and never retry auth/validation `4xx` or malformed responses. Error messages never contain API keys or prompts.
 
-`tests/unit/ai-provider.test.mts` runs with Node's built-in test runner and native TypeScript stripping (Node 22.18+); it needs no server, Supabase project, or AI key:
+Every provider response is normalized before it reaches callers (`src/lib/ai/normalize.ts`): partial payloads keep only sanitized known fields, strings are trimmed and length-bounded, list entries are deduplicated/filtered against owned item IDs when supplied, confidence is clamped, unknown keys are dropped, and `requiresReview: true` is always enforced. Malformed JSON, non-object payloads, and missing-outfit summaries become `AIProviderError` failures. `toAIProviderFailure()` maps errors to fixed, user-safe `malformed`, `timed_out`, or `unavailable` states with retryability flags so callers can fall back to manual entry.
+
+`tests/unit/ai-provider.test.mts` and `tests/unit/ai-outputs.test.mts` run with Node's built-in test runner and native TypeScript stripping (Node 22.18+); they need no server, Supabase project, or AI key:
 
 ```bash
 pnpm test:unit
