@@ -1,0 +1,127 @@
+# My Closet Lab
+
+My Closet Lab is a wardrobe planning PWA built with Next.js 16 (App Router), React 19, Tailwind CSS v4, TypeScript, and Supabase (Auth, Postgres with RLS, and private Storage). It is a `pnpm` project.
+
+Wardrobe items, primary/tag photos, profile preferences, and body measurements are stored per signed-in user in Supabase. Private photos live in the `closet-images` bucket and are only served to the owner through short-lived signed URLs.
+
+## Requirements
+
+- Node.js 20.9+ (developed on Node 26)
+- `pnpm` 11.19 via Corepack (`corepack enable` then `corepack prepare pnpm@11.19.0 --activate`)
+- Optional: Supabase CLI (`pnpm exec supabase --version`; dependencies are installed with the project)
+- Optional for browser E2E: Microsoft Edge or Google Chrome. Set `BROWSER_PATH` if it is not in a standard install location.
+
+## Environment setup
+
+`.env.local` is gitignored (`.env*` is ignored except `.env.example`). Never commit it, paste secret values into chat/issues, or expose `SUPABASE_SECRET_KEY` to the browser.
+
+1. Install dependencies:
+
+   ```bash
+   pnpm install
+   ```
+
+2. Copy `.env.example` to `.env.local`.
+
+3. Fill the required values for either hosted Supabase or a local Supabase stack.
+
+| Variable | Required | Where it comes from |
+| :--- | :--- | :--- |
+| `NEXT_PUBLIC_APP_URL` | Yes | App origin, e.g. `http://localhost:3000` |
+| `NEXT_PUBLIC_SUPABASE_URL` | Yes | Hosted project URL or local API URL (`http://127.0.0.1:54321`) |
+| `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Yes | Hosted publishable/anon key or local `anon` key from `supabase status` |
+| `SUPABASE_SECRET_KEY` | Yes | Hosted secret/service-role key or local `service_role` key. Server-only: used solely by account deletion to remove the Auth user after owned rows/media are cleared. |
+| `NEXT_PUBLIC_APP_NAME`, `APP_ENV` | Optional | Display name and environment label |
+
+Restart the dev server after changing environment variables.
+
+### Hosted Supabase
+
+1. Create/link a Supabase project and put its Project URL, publishable key, and secret key into `.env.local`.
+2. Apply migrations from `supabase/migrations/`:
+
+   ```bash
+   pnpm exec supabase link --project-ref <project-ref>
+   pnpm exec supabase db push --linked
+   ```
+
+3. Start the app:
+
+   ```bash
+   pnpm dev
+   ```
+
+Open `http://localhost:3000`. New signups receive profile/preferences rows through the `handle_new_user` trigger.
+
+### Local Supabase (Docker)
+
+1. Start the local stack and reset it with the repository migrations:
+
+   ```bash
+   pnpm exec supabase start
+   pnpm exec supabase db reset
+   ```
+
+2. Read the API URL and local keys from `pnpm exec supabase status` and put them into `.env.local` using the same variable names as hosted:
+   - `NEXT_PUBLIC_SUPABASE_URL` = API URL (`http://127.0.0.1:54321`)
+   - `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` = local `anon` key
+   - `SUPABASE_SECRET_KEY` = local `service_role` key (server-only)
+
+3. Run `pnpm dev`. Local and hosted switching is only an `.env.local` change plus a restart; no source edits are needed. `supabase db reset` is local-only and destroys local data; never use it against the hosted project.
+
+## Scripts
+
+| Command | Purpose |
+| :--- | :--- |
+| `pnpm dev` | Start the Next.js dev server |
+| `pnpm lint` | Run ESLint |
+| `pnpm exec tsc --noEmit` | Type-check |
+| `pnpm build` / `pnpm start` | Production build / serve |
+| `pnpm test` | Live integration API/Storage/RLS matrix (see below) |
+| `pnpm test:e2e` | Headless browser smoke flow for `/profile` (see below) |
+
+### Integration tests (`pnpm test`)
+
+`tests/integration/live-api.test.mjs` uses Node's built-in test runner against a running server and Supabase project. It creates temporary Auth users, exercises profile/preferences/measurements CRUD, private upload validation/cleanup, closet create/edit/archive/restore, cross-user and anonymous denial, Storage signed access, account export contents, and confirmed account deletion (Storage objects + owned rows + Auth user). Test users and their data are removed in `finally`.
+
+1. Start the production build against the target environment:
+
+   ```bash
+   pnpm build
+   pnpm start -p 3100
+   ```
+
+2. In a second terminal run the suite with `TEST_BASE_URL` pointing at that server (default is `http://localhost:3000`):
+
+   ```powershell
+   $env:TEST_BASE_URL = "http://localhost:3100"; pnpm test
+   ```
+
+   ```bash
+   TEST_BASE_URL=http://localhost:3100 pnpm test
+   ```
+
+The suite reads `.env.local` for `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, and `SUPABASE_SECRET_KEY`. Credentials are never printed. Network errors other than expected status assertions fail the test. If a run is interrupted, temporary `phase3d.*@example.com` users/objects can be removed with the admin dashboard or a cleanup script; normal runs delete them.
+
+### Browser E2E (`pnpm test:e2e`)
+
+`tests/e2e/browser-smoke.test.mjs` launches headless Edge/Chrome with the Chrome DevTools Protocol and runs the `/profile` experience at 1440×900 and 390×844 in light and dark themes. Each scenario signs in through `/login`, saves account preferences and measurements through the UI/API, exports account JSON, checks layout/overflow/theme/console errors, confirms account deletion, and verifies the Auth user is gone. It creates and deletes its own temporary users. Use the same `TEST_BASE_URL` setup as integration tests; set `BROWSER_PATH` if Edge/Chrome is not auto-detected.
+
+### Supabase/RLS verification
+
+The SQL files in `supabase/tests/` are scenario runbooks documenting the expected RLS results for onboarding tables (`rls_cross_user_isolation.sql`), wardrobe items/children (`rls_closet_isolation.sql`), and private Storage (`rls_closet_storage_isolation.sql`). The same owner/non-owner/anonymous matrices are executed through the live REST/Storage API and two temporary users by `pnpm test`.
+
+Useful Supabase CLI commands:
+
+```bash
+pnpm exec supabase status
+pnpm exec supabase migration list --linked
+pnpm exec supabase db push --linked
+pnpm exec supabase db reset          # local only
+```
+
+## Privacy and safety notes
+
+- Private garment/tag uploads are validated and re-encoded to WebP with EXIF/GPS stripped, stored under `<user-id>/<item-id>/<kind>/`, and only returned as short-lived signed URLs.
+- Server API routes use the user-scoped Supabase client for all data access and RLS; the server-only admin client is created only inside `/api/account/delete` after owned data and media are removed.
+- Validation errors are returned as JSON and surfaced in the UI; account deletion requires typing `DELETE` and never reports partial success.

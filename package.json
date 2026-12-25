@@ -6,7 +6,9 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "test": "node --test tests/integration/live-api.test.mjs",
+    "test:e2e": "node --test tests/e2e/browser-smoke.test.mjs"
   },
   "dependencies": {
     "@supabase/ssr": "^0.12.7",

@@ -3,8 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Download, LogOut, ShieldCheck, Trash2, X } from "lucide-react";
-import { useMockStoreHydrated } from "@/data/hooks";
-import { profileRepository } from "@/features/profile/repository";
+import { extractApiError } from "@/lib/api-error";
 import { createClient } from "@/lib/supabase/client";
 import type { AuthProfile } from "@/features/profile/use-auth-profile";
 import { ThemeSwitcher } from "@/components/theme-switcher";
@@ -45,7 +44,6 @@ function toggleValue(values: string[], value: string): string[] {
 }
 
 export function ProfileView({ initialProfile }: { initialProfile: AuthProfile }) {
-  const hydrated = useMockStoreHydrated();
   const router = useRouter();
   const [displayName, setDisplayName] = useState(initialProfile.displayName);
   const [email, setEmail] = useState(initialProfile.email);
@@ -91,100 +89,49 @@ export function ProfileView({ initialProfile }: { initialProfile: AuthProfile })
   const [deleting, setDeleting] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
-  if (!hydrated) {
-    return (
-      <div className="mx-auto w-full max-w-6xl px-4 py-8 sm:px-6 lg:px-8">
-        <div className="h-64 animate-pulse rounded-[16px] border border-outline-variant bg-surface-container-low" />
-      </div>
-    );
-  }
-
   const saveProfile = async () => {
-    profileRepository.updateProfile({
-      displayName,
-      email,
-      location: location || null,
-      unitPreference: units,
+    const response = await fetch("/api/profile", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        displayName,
+        email,
+        location,
+        unitPreference: units,
+      }),
     });
-    const supabase = createClient();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-    if (!user) {
-      setNotice("Could not save profile: you are not signed in.");
+    const result = await response.json().catch(() => null);
+    if (!response.ok) {
+      setNotice(
+        `Could not save profile: ${extractApiError(result) ?? "request failed"}`
+      );
       return;
     }
-    const initials =
-      displayName
-        .trim()
-        .split(/\s+/)
-        .slice(0, 2)
-        .map((part) => part[0]?.toUpperCase() ?? "")
-        .join("") || "MC";
-    const { error: tableError } = await supabase.from("profiles").upsert({
-      id: user.id,
-      display_name: displayName.trim(),
-      email: user.email ?? email,
-      initials,
-      unit_preference: units,
-      location: location.trim() || null,
-    });
-    const { error } = await supabase.auth.updateUser({
-      data: {
-        display_name: displayName.trim(),
-        location: location.trim() || null,
-        unit_preference: units,
-      },
-    });
-    setNotice(
-      tableError || error
-        ? `Could not save profile: ${(tableError ?? error)?.message}`
-        : "Profile saved."
-    );
-    if (!tableError && !error) router.refresh();
+    setNotice("Profile saved.");
+    router.refresh();
   };
 
   const savePreferences = async () => {
-    profileRepository.updatePreferences({
-      preferredStyles,
-      avoidStyles: avoidedStyles,
-      preferredFit,
-      preferredColors,
-      avoidedColors,
+    const response = await fetch("/api/preferences", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        preferredStyles,
+        avoidStyles: avoidedStyles,
+        preferredFit,
+        preferredColors,
+        avoidedColors,
+      }),
     });
-    const supabase = createClient();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-    if (!user) {
-      setNotice("Could not save preferences: you are not signed in.");
+    const result = await response.json().catch(() => null);
+    if (!response.ok) {
+      setNotice(
+        `Could not save preferences: ${extractApiError(result) ?? "request failed"}`
+      );
       return;
     }
-    const { error: tableError } = await supabase
-      .from("style_preferences")
-      .upsert({
-        user_id: user.id,
-        preferred_styles: preferredStyles,
-        avoid_styles: avoidedStyles,
-        preferred_fit: preferredFit,
-        preferred_colors: preferredColors,
-        avoided_colors: avoidedColors,
-      });
-    const { error } = await supabase.auth.updateUser({
-      data: {
-        preferred_styles: preferredStyles,
-        avoid_styles: avoidedStyles,
-        preferred_fit: preferredFit,
-        preferred_colors: preferredColors,
-        avoided_colors: avoidedColors,
-      },
-    });
-    setNotice(
-      tableError || error
-        ? `Could not save preferences: ${(tableError ?? error)?.message}`
-        : "Style preferences saved."
-    );
-    if (!tableError && !error) router.refresh();
+    setNotice("Style preferences saved.");
+    router.refresh();
   };
 
   const exportJson = async () => {
@@ -209,15 +156,23 @@ export function ProfileView({ initialProfile }: { initialProfile: AuthProfile })
       return;
     }
     setDeleting(true);
-    const response = await fetch("/api/account/delete", { method: "POST" });
+    const response = await fetch("/api/account/delete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ confirmation: deleteConfirm }),
+    });
     const result = await response.json().catch(() => ({}));
-    setDeleting(false);
     if (!response.ok) {
+      setDeleting(false);
       setNotice(result.error || "Could not delete account data.");
       return;
     }
-    setNotice("Account data deleted. Signing out...");
-    await createClient().auth.signOut();
+    setNotice("Account deleted. Redirecting...");
+    try {
+      await createClient().auth.signOut();
+    } catch {
+      // Server route already cleared the session cookies.
+    }
     router.push("/login");
     router.refresh();
   };
@@ -261,56 +216,37 @@ export function ProfileView({ initialProfile }: { initialProfile: AuthProfile })
       setMeasurementError("Measurements must be greater than zero.");
       return;
     }
-
-    profileRepository.addBodyMeasurement({
-      recordedAt: new Date().toISOString(),
-      unit: units,
-      heightCm: heightCmVal,
-      weightKg: weightKgVal,
-      chestCm: chestCmVal,
-      waistCm: waistCmVal,
-      hipCm: null,
-      inseamCm: null,
-      shoulderCm: null,
-      notes: "Updated from Profile & Settings.",
-    });
-    const supabase = createClient();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
-    if (!user) {
-      setMeasurementError("Could not save measurements: you are not signed in.");
+    if (
+      heightCmVal == null &&
+      weightKgVal == null &&
+      chestCmVal == null &&
+      waistCmVal == null
+    ) {
+      setMeasurementError("Enter at least one measurement.");
       return;
     }
-    const { error: tableError } = await supabase
-      .from("body_measurements")
-      .insert({
-        user_id: user.id,
+
+    const response = await fetch("/api/measurements", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
         unit: units,
-        height_cm: heightCmVal,
-        weight_kg: weightKgVal,
-        chest_cm: chestCmVal,
-        waist_cm: waistCmVal,
+        heightCm: heightCmVal,
+        weightKg: weightKgVal,
+        chestCm: chestCmVal,
+        waistCm: waistCmVal,
         notes: "Updated from Profile & Settings.",
-      });
-    const { error } = await supabase.auth.updateUser({
-      data: {
-        unit_preference: units,
-        height_cm: heightCmVal,
-        weight_kg: weightKgVal,
-        chest_cm: chestCmVal,
-        waist_cm: waistCmVal,
-      },
+      }),
     });
-    setMeasurementError(
-      tableError || error
-        ? `Could not save measurements: ${(tableError ?? error)?.message}`
-        : null
-    );
-    if (!tableError && !error) {
-      setNotice("Body measurements saved.");
-      router.refresh();
+    const result = await response.json().catch(() => null);
+    if (!response.ok) {
+      setMeasurementError(
+        `Could not save measurements: ${extractApiError(result) ?? "request failed"}`
+      );
+      return;
     }
+    setNotice("Body measurements saved.");
+    router.refresh();
   };
 
   return (
@@ -569,8 +505,9 @@ export function ProfileView({ initialProfile }: { initialProfile: AuthProfile })
           Delete account data?
         </h2>
         <p className="mt-2 text-body-sm text-on-surface-variant">
-          This permanently deletes your profile, style preferences, and body
-          measurements from the server. This cannot be undone.
+          This permanently deletes your profile, style preferences, body
+          measurements, wardrobe items, photos, and sign-in account. This cannot
+          be undone.
         </p>
         <div className="mt-4">
           <label className="grid gap-1.5 text-label-sm text-on-surface-variant">

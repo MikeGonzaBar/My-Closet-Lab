@@ -139,11 +139,51 @@ export async function removeClosetStoragePaths(
   paths: string[]
 ): Promise<boolean> {
   const unique = [...new Set(paths.filter(Boolean))];
-  if (unique.length === 0) return true;
-  const { error } = await supabase.storage
-    .from(CLOSET_IMAGE_BUCKET)
-    .remove(unique);
-  return !error;
+  // Storage remove accepts at most 1000 keys; chunk to keep requests small.
+  for (let index = 0; index < unique.length; index += 100) {
+    const { error } = await supabase.storage
+      .from(CLOSET_IMAGE_BUCKET)
+      .remove(unique.slice(index, index + 100));
+    if (error) return false;
+  }
+  return true;
+}
+
+/**
+ * Lists every object path under the owner's private `closet-images/<userId>/`
+ * folder. `null` means the listing failed.
+ */
+export async function listOwnedClosetStoragePaths(
+  supabase: SupabaseClient,
+  userId: string
+): Promise<string[] | null> {
+  const paths: string[] = [];
+
+  async function walk(prefix: string): Promise<boolean> {
+    let offset = 0;
+    while (true) {
+      const { data, error } = await supabase.storage
+        .from(CLOSET_IMAGE_BUCKET)
+        .list(prefix, { limit: 100, offset });
+      if (error) return false;
+      if (!data || data.length === 0) return true;
+
+      for (const entry of data) {
+        const full = `${prefix}/${entry.name}`;
+        if (entry.id) {
+          paths.push(full);
+        } else if (!(await walk(full))) {
+          return false;
+        }
+      }
+
+      if (data.length < 100) return true;
+      offset += data.length;
+    }
+  }
+
+  if (!(await walk(userId))) return null;
+  return [...new Set(paths)];
 }
 
 /**

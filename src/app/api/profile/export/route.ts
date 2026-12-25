@@ -1,5 +1,12 @@
 import { createClient } from "@/lib/supabase/server";
 
+function json(data: unknown, status: number, headers: Record<string, string> = {}) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { "Content-Type": "application/json", ...headers },
+  });
+}
+
 export async function GET() {
   const supabase = await createClient();
 
@@ -9,35 +16,78 @@ export async function GET() {
   } = await supabase.auth.getUser();
 
   if (authError || !user) {
-    return new Response(JSON.stringify({ error: "Unauthorized" }), {
-      status: 401,
-      headers: { "Content-Type": "application/json" },
-    });
+    return json({ error: "Unauthorized" }, 401);
   }
 
-  const [profile, preferences, measurements] = await Promise.all([
-    supabase.from("profiles").select("*").eq("id", user.id).single(),
-    supabase.from("style_preferences").select("*").eq("user_id", user.id).single(),
+  const userId = user.id;
+  const [
+    profile,
+    preferences,
+    measurements,
+    wardrobeItems,
+    itemImages,
+    garmentMeasurements,
+  ] = await Promise.all([
+    supabase.from("profiles").select("*").eq("id", userId).maybeSingle(),
+    supabase
+      .from("style_preferences")
+      .select("*")
+      .eq("user_id", userId)
+      .maybeSingle(),
     supabase
       .from("body_measurements")
       .select("*")
-      .eq("user_id", user.id)
+      .eq("user_id", userId)
       .order("recorded_at", { ascending: false }),
+    supabase
+      .from("wardrobe_items")
+      .select("*")
+      .eq("user_id", userId)
+      .order("created_at", { ascending: false }),
+    supabase
+      .from("item_images")
+      .select("*")
+      .eq("user_id", userId)
+      .order("created_at", { ascending: true }),
+    supabase
+      .from("garment_measurements")
+      .select("*")
+      .eq("user_id", userId)
+      .order("created_at", { ascending: true }),
   ]);
 
+  const failed = [
+    profile.error,
+    preferences.error,
+    measurements.error,
+    wardrobeItems.error,
+    itemImages.error,
+    garmentMeasurements.error,
+  ].find(Boolean);
+
+  if (failed) {
+    return json(
+      { error: `Could not export account data: ${failed.message}` },
+      500
+    );
+  }
+
+  // Raw storage paths are exported as metadata; no signed URLs are minted for
+  // an export file. Every query is owner-scoped and backed by RLS.
   const bundle = {
     exportedAt: new Date().toISOString(),
-    userId: user.id,
-    profile: profile.error ? null : profile.data,
-    preferences: preferences.error ? null : preferences.data,
-    measurements: measurements.error ? null : measurements.data,
+    userId,
+    email: user.email ?? null,
+    profile: profile.data ?? null,
+    preferences: preferences.data ?? null,
+    measurements: measurements.data ?? [],
+    wardrobeItems: wardrobeItems.data ?? [],
+    itemImages: itemImages.data ?? [],
+    garmentMeasurements: garmentMeasurements.data ?? [],
   };
 
-  return new Response(JSON.stringify(bundle, null, 2), {
-    status: 200,
-    headers: {
-      "Content-Type": "application/json",
-      "Content-Disposition": 'attachment; filename="my-closet-lab-account-data.json"',
-    },
+  return json(bundle, 200, {
+    "Content-Disposition": 'attachment; filename="my-closet-lab-account-data.json"',
+    "Cache-Control": "no-store",
   });
 }
