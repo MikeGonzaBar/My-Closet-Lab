@@ -135,15 +135,16 @@
     // The maximum file size allowed (e.g. "5MB", "500KB").
     "file_size_limit": "50MiB",
 
-    // Uncomment to configure local storage buckets
-    // "buckets": {
-    //   "images": {
-    //     "public": false,
-    //     "file_size_limit": "50MiB",
-    //     "allowed_mime_types": ["image/png", "image/jpeg"],
-    //     "objects_path": "./images"
-    //   }
-    // },
+    // Canonical private wardrobe media bucket (mirrors the SQL migration so
+    // local Supabase starts with the same bucket constraints).
+    "buckets": {
+      "closet-images": {
+        "public": false,
+        "file_size_limit": "10MiB",
+        "allowed_mime_types": ["image/webp"],
+        "objects_path": "./storage/closet-images"
+      }
+    },
 
     // Allow connections via S3 compatible clients
     "s3_protocol": {

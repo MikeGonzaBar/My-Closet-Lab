@@ -29,6 +29,7 @@ export interface ClosetItemRow {
   formality: string;
   status: string;
   image_url: string;
+  image_thumbnail_url?: string | null;
   image_alt: string;
   favorite: boolean;
   wear_count: number;
@@ -74,6 +75,9 @@ export function mapClosetItem(row: ClosetItemRow): WardrobeItem {
     formality: row.formality as Formality,
     status: row.status as ItemStatus,
     imageUrl: row.image_url,
+    ...(typeof row.image_thumbnail_url === "string" && row.image_thumbnail_url
+      ? { thumbnailUrl: row.image_thumbnail_url }
+      : {}),
     imageAlt: row.image_alt,
     favorite: row.favorite,
     wearCount: row.wear_count,
@@ -114,13 +118,24 @@ export function mapClosetImageRow(row: unknown): ItemImage | null {
   const id = asString(r.id);
   const itemId = asString(r.item_id);
   const url = asString(r.url);
-  if (!id || !itemId || !url) return null;
+  const storagePath = asString(r.storage_path);
+  if (!id || !itemId || (!url && !storagePath)) return null;
   return {
     id,
     userId: asString(r.user_id),
     itemId,
-    storagePath: asString(r.storage_path),
+    storagePath,
     url,
+    thumbnailPath:
+      typeof r.thumbnail_path === "string" && r.thumbnail_path
+        ? r.thumbnail_path
+        : null,
+    thumbnailUrl:
+      typeof r.thumbnail_url === "string" && r.thumbnail_url
+        ? r.thumbnail_url
+        : null,
+    thumbnailWidth: asNumberOrNull(r.thumbnail_width),
+    thumbnailHeight: asNumberOrNull(r.thumbnail_height),
     alt: asString(r.alt),
     isPrimary: Boolean(r.is_primary),
     width: asNumberOrNull(r.width),

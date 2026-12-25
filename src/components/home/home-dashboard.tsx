@@ -28,7 +28,7 @@ import {
   formatWeekdayDate,
   greetingForDate,
 } from "@/lib/dates";
-import { cn, isInlineImageSrc } from "@/lib/utils";
+import { cn, shouldBypassImageOptimization } from "@/lib/utils";
 
 function wornSummary(view: OutfitView): string {
   const label = view.isSaved
@@ -212,7 +212,7 @@ export function HomeDashboard() {
                       src={piece.item.imageUrl}
                       alt={piece.item.imageAlt}
                       fill
-                      unoptimized={isInlineImageSrc(piece.item.imageUrl)}
+                      unoptimized={shouldBypassImageOptimization(piece.item.imageUrl)}
                       sizes="(min-width: 1024px) 240px, (min-width: 768px) 22vw, 45vw"
                       className="object-cover transition-transform duration-[220ms] ease-[cubic-bezier(0.2,0,0,1)] group-hover:scale-[1.02]"
                     />
@@ -379,7 +379,7 @@ export function HomeDashboard() {
                           src={piece.item.imageUrl}
                           alt={piece.item.imageAlt}
                           fill
-                          unoptimized={isInlineImageSrc(piece.item.imageUrl)}
+                          unoptimized={shouldBypassImageOptimization(piece.item.imageUrl)}
                           sizes="48px"
                           className="object-cover"
                         />

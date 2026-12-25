@@ -4,7 +4,7 @@ import Image from "next/image";
 import { Heart } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { STATUS_META } from "@/lib/catalog";
-import { cn, isInlineImageSrc } from "@/lib/utils";
+import { cn, shouldBypassImageOptimization } from "@/lib/utils";
 import type { WardrobeItem } from "@/types/domain";
 
 interface ClosetItemCardProps {
@@ -14,6 +14,7 @@ interface ClosetItemCardProps {
 
 export function ClosetItemCard({ item, onOpen }: ClosetItemCardProps) {
   const status = STATUS_META[item.status];
+  const imageSrc = item.thumbnailUrl || item.imageUrl;
 
   return (
     <button
@@ -25,10 +26,10 @@ export function ClosetItemCard({ item, onOpen }: ClosetItemCardProps) {
     >
       <div className="relative aspect-[3/4] w-full overflow-hidden bg-surface-container-low">
         <Image
-          src={item.imageUrl}
+          src={imageSrc}
           alt={item.imageAlt}
           fill
-          unoptimized={isInlineImageSrc(item.imageUrl)}
+          unoptimized={shouldBypassImageOptimization(imageSrc)}
           sizes="(min-width: 1280px) 216px, (min-width: 1024px) 22vw, (min-width: 640px) 30vw, 46vw"
           className={cn(
             "object-cover transition-transform duration-[220ms] ease-[cubic-bezier(0.2,0,0,1)] group-hover:scale-[1.02]",

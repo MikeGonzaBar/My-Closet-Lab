@@ -9,7 +9,7 @@ import { Modal } from "@/components/ui/modal";
 import { CATEGORY_LABELS, STATUS_META } from "@/lib/catalog";
 import { formatLastWorn } from "@/lib/dates";
 import { formatLengthInUnit } from "@/lib/units";
-import { cn, isInlineImageSrc } from "@/lib/utils";
+import { cn, shouldBypassImageOptimization } from "@/lib/utils";
 import type { GarmentMeasurement, WardrobeItem } from "@/types/domain";
 
 interface ItemDetailModalProps {
@@ -85,7 +85,7 @@ export function ItemDetailModal({
             src={item.imageUrl}
             alt={item.imageAlt}
             fill
-            unoptimized={isInlineImageSrc(item.imageUrl)}
+            unoptimized={shouldBypassImageOptimization(item.imageUrl)}
             sizes="(min-width: 768px) 320px, 100vw"
             className="object-cover"
           />

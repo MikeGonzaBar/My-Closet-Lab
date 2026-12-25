@@ -32,7 +32,7 @@ import {
 } from "@/features/outfits/selectors";
 import { ROLE_LABELS, STATUS_META } from "@/lib/catalog";
 import { formatShortDate } from "@/lib/dates";
-import { cn, isInlineImageSrc } from "@/lib/utils";
+import { cn, shouldBypassImageOptimization } from "@/lib/utils";
 import {
   OUTFIT_ROLES,
   type OutfitRole,
@@ -68,7 +68,7 @@ function AlternativeRow({
             src={item.imageUrl}
             alt={item.imageAlt}
             fill
-            unoptimized={isInlineImageSrc(item.imageUrl)}
+            unoptimized={shouldBypassImageOptimization(item.imageUrl)}
             sizes="48px"
             className="object-cover"
           />
@@ -486,7 +486,7 @@ export function OutfitsView() {
                         src={piece.item.imageUrl}
                         alt={piece.item.imageAlt}
                         fill
-                        unoptimized={isInlineImageSrc(piece.item.imageUrl)}
+                        unoptimized={shouldBypassImageOptimization(piece.item.imageUrl)}
                         sizes="(min-width: 1024px) 24vw, 45vw"
                         className={cn(
                           "object-cover",
@@ -606,7 +606,7 @@ export function OutfitsView() {
                   src={replaceTarget.item.imageUrl}
                   alt={replaceTarget.item.imageAlt}
                   fill
-                  unoptimized={isInlineImageSrc(replaceTarget.item.imageUrl)}
+                  unoptimized={shouldBypassImageOptimization(replaceTarget.item.imageUrl)}
                   sizes="48px"
                   className="object-cover"
                 />

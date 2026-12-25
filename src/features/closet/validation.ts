@@ -9,19 +9,39 @@ import {
 
 const optionalText = (max: number) => z.string().trim().max(max).optional();
 
-export const closetImageInputSchema = z.object({
-  storagePath: z.string().trim().min(1).max(400).optional(),
-  url: z
-    .string()
-    .trim()
-    .min(1, "An image URL is required")
-    // Uploaded photos are stored as compressed WebP data URLs until the
-    // private Storage pipeline lands.
-    .max(6_000_000),
-  alt: z.string().trim().max(300).optional(),
-  width: z.number().int().positive().max(20_000).nullable().optional(),
-  height: z.number().int().positive().max(20_000).nullable().optional(),
-});
+export const closetImageInputSchema = z
+  .object({
+    /** Private Storage object path inside the `closet-images` bucket. */
+    storagePath: z.string().trim().min(1).max(400).optional(),
+    /** Private Storage path of the 480px WebP thumbnail. */
+    thumbnailPath: z.string().trim().min(1).max(400).optional(),
+    /** Legacy/public sample URL used by local prototype rows. */
+    url: z.string().trim().max(6_000_000).optional(),
+    alt: z.string().trim().max(300).optional(),
+    width: z.number().int().positive().max(20_000).nullable().optional(),
+    height: z.number().int().positive().max(20_000).nullable().optional(),
+    thumbnailWidth: z
+      .number()
+      .int()
+      .positive()
+      .max(20_000)
+      .nullable()
+      .optional(),
+    thumbnailHeight: z
+      .number()
+      .int()
+      .positive()
+      .max(20_000)
+      .nullable()
+      .optional(),
+  })
+  .refine((value) => Boolean(value.storagePath || value.url), {
+    message: "A storage path or image URL is required",
+  })
+  .refine((value) => !value.thumbnailPath || Boolean(value.storagePath), {
+    message: "A thumbnail path requires a storage path",
+    path: ["thumbnailPath"],
+  });
 
 export const garmentMeasurementInputSchema = z.object({
   unit: z.enum(UNITS),
@@ -62,6 +82,10 @@ const wardrobeItemRelationsSchema = z.object({
 });
 
 export const createWardrobeItemSchema = wardrobeItemFieldsSchema
+  .extend({
+    /** Optional client-generated UUID so uploads and the create share an id. */
+    id: z.string().uuid().optional(),
+  })
   .extend(wardrobeItemRelationsSchema.shape)
   .strict();
 

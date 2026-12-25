@@ -47,9 +47,20 @@ import {
   SEASON_LABELS,
   STATUS_META,
 } from "@/lib/catalog";
-import { readCompressedImage } from "@/lib/image-upload";
+import { extractApiError } from "@/lib/api-error";
+import { createUuid } from "@/lib/id";
+import {
+  normalizeClosetImageFile,
+  readClosetImageDimensions,
+  removeStagedClosetUploads,
+  uploadClosetImage,
+  validateClosetImageFile,
+  type PhotoDimensions,
+  type UploadedClosetImage,
+} from "@/lib/image-upload";
+import { isOwnedClosetStoragePath } from "@/lib/storage/closet-paths";
 import { convertLength } from "@/lib/units";
-import { cn, isInlineImageSrc } from "@/lib/utils";
+import { cn, shouldBypassImageOptimization } from "@/lib/utils";
 import {
   FORMALITIES,
   ITEM_STATUSES,
@@ -122,9 +133,14 @@ interface MeasurementDraft {
   notes: string;
 }
 
-interface PhotoMeta {
-  width: number;
-  height: number;
+type PhotoMeta = PhotoDimensions;
+
+interface StoredImageRef {
+  userId: string;
+  storagePath: string | null;
+  thumbnailPath: string | null;
+  thumbnailWidth: number | null;
+  thumbnailHeight: number | null;
 }
 
 const SUBCATEGORY_SUGGESTIONS = [
@@ -179,32 +195,30 @@ function parseMeasurement(value: string): number | null {
   return Number(trimmed);
 }
 
-function extractApiError(data: unknown): string | null {
-  if (!data || typeof data !== "object") return null;
-  const error = (data as { error?: unknown }).error;
-  if (typeof error === "string") return error;
-  if (error && typeof error === "object") {
-    const flattened = error as {
-      formErrors?: unknown;
-      fieldErrors?: unknown;
-    };
-    if (Array.isArray(flattened.formErrors) && flattened.formErrors.length > 0) {
-      return String(flattened.formErrors[0]);
-    }
-    if (flattened.fieldErrors && typeof flattened.fieldErrors === "object") {
-      for (const messages of Object.values(
-        flattened.fieldErrors as Record<string, unknown>
-      )) {
-        if (Array.isArray(messages) && messages.length > 0) {
-          return String(messages[0]);
-        }
-      }
-    }
-  }
-  return null;
+function storedImageRefFromExisting(
+  image: ItemImage | null
+): StoredImageRef | null {
+  if (!image) return null;
+  return {
+    userId: image.userId,
+    storagePath: isOwnedClosetStoragePath(image.userId, image.storagePath)
+      ? image.storagePath
+      : null,
+    thumbnailPath: isOwnedClosetStoragePath(image.userId, image.thumbnailPath)
+      ? image.thumbnailPath
+      : null,
+    thumbnailWidth: image.thumbnailWidth,
+    thumbnailHeight: image.thumbnailHeight,
+  };
+}
+
+function photoMetaFromExisting(image: ItemImage | null): PhotoMeta | null {
+  if (!image || image.width === null || image.height === null) return null;
+  return { width: image.width, height: image.height };
 }
 
 interface SaveItemPayload {
+  id?: string;
   name: string;
   category: ItemCategory;
   subcategory: string;
@@ -222,17 +236,23 @@ interface SaveItemPayload {
   favorite: boolean;
   primaryImage: {
     storagePath?: string;
+    thumbnailPath?: string;
     url: string;
     alt: string;
     width: number | null;
     height: number | null;
+    thumbnailWidth?: number | null;
+    thumbnailHeight?: number | null;
   };
   tagImage: {
     storagePath?: string;
+    thumbnailPath?: string;
     url: string;
     alt: string;
     width: number | null;
     height: number | null;
+    thumbnailWidth?: number | null;
+    thumbnailHeight?: number | null;
   } | null;
   garmentMeasurement: {
     unit: Unit;
@@ -244,12 +264,6 @@ interface SaveItemPayload {
     shoulder: number | null;
     notes: string | null;
   } | null;
-}
-
-function staticStoragePath(url: string): string | undefined {
-  return url.startsWith("/images/")
-    ? url.replace(/^\/images\//, "")
-    : undefined;
 }
 
 function buildInitialDraft(item: WardrobeItem | null): ItemDraft {
@@ -342,6 +356,7 @@ function ItemFormEditor({
   const photoJobRef = useRef(0);
   const tagPhotoJobRef = useRef(0);
   const scanIndexRef = useRef(0);
+  const itemIdRef = useRef<string | null>(item?.id ?? null);
   const formId = "closet-item-form";
   const initialDetailsOpen = Boolean(
     measurement ||
@@ -356,13 +371,27 @@ function ItemFormEditor({
     useState<MeasurementDraft>(() =>
       buildInitialMeasurement(measurement, unitPreference)
     );
-  const [photoUrl, setPhotoUrl] = useState(item?.imageUrl ?? "");
-  const [photoAlt, setPhotoAlt] = useState(item?.imageAlt ?? "");
-  const [photoMeta, setPhotoMeta] = useState<PhotoMeta | null>(null);
-  const [tagPhotoUrl, setTagPhotoUrl] = useState(
-    existingTagImage?.url ?? ""
+  const [photoUrl, setPhotoUrl] = useState(
+    item?.imageUrl || item?.thumbnailUrl || ""
   );
-  const [tagPhotoMeta, setTagPhotoMeta] = useState<PhotoMeta | null>(null);
+  const [photoAlt, setPhotoAlt] = useState(item?.imageAlt ?? "");
+  const [photoMeta, setPhotoMeta] = useState<PhotoMeta | null>(() =>
+    photoMetaFromExisting(existingImage)
+  );
+  const [photoFile, setPhotoFile] = useState<File | null>(null);
+  const [photoStored, setPhotoStored] = useState<StoredImageRef | null>(() =>
+    storedImageRefFromExisting(existingImage)
+  );
+  const [tagPhotoUrl, setTagPhotoUrl] = useState(
+    existingTagImage?.url || existingTagImage?.thumbnailUrl || ""
+  );
+  const [tagPhotoMeta, setTagPhotoMeta] = useState<PhotoMeta | null>(() =>
+    photoMetaFromExisting(existingTagImage)
+  );
+  const [tagPhotoFile, setTagPhotoFile] = useState<File | null>(null);
+  const [tagPhotoStored, setTagPhotoStored] = useState<StoredImageRef | null>(
+    () => storedImageRefFromExisting(existingTagImage)
+  );
   const [errors, setErrors] = useState<FormErrors>({});
   const [isProcessingPhoto, setIsProcessingPhoto] = useState(false);
   const [isProcessingTagPhoto, setIsProcessingTagPhoto] = useState(false);
@@ -448,8 +477,12 @@ function ItemFormEditor({
   function handleUseSamplePhoto() {
     const sampleUrl = SAMPLE_PHOTO_SUGGESTION.sampleImage;
     if (!sampleUrl) return;
+    photoJobRef.current += 1;
+    setIsProcessingPhoto(false);
     revokePreviewObjectUrl();
     setPhotoUrl(sampleUrl);
+    setPhotoFile(null);
+    setPhotoStored(null);
     setPhotoMeta({ width: 896, height: 1200 });
     setPhotoAlt(SAMPLE_PHOTO_SUGGESTION.imageAlt);
     applySuggestion(SAMPLE_PHOTO_SUGGESTION, "applied");
@@ -458,28 +491,40 @@ function ItemFormEditor({
   }
 
   async function handlePhotoFile(file: File) {
+    const normalizedFile = normalizeClosetImageFile(file);
+    const validationError = validateClosetImageFile(normalizedFile);
+    if (validationError) {
+      setErrors((prev) => ({ ...prev, photo: validationError }));
+      return;
+    }
+
     const jobId = ++photoJobRef.current;
     const previous = {
       url: photoUrl,
       alt: photoAlt,
       meta: photoMeta,
+      file: photoFile,
+      stored: photoStored,
     };
+    const previousObjectUrl = objectUrlRef.current;
 
     clearError("photo");
-    revokePreviewObjectUrl();
     const previewUrl = URL.createObjectURL(file);
     objectUrlRef.current = previewUrl;
     setPhotoUrl(previewUrl);
-    setPhotoAlt("Garment photo preview");
+    setPhotoFile(normalizedFile);
+    setPhotoStored(null);
     setPhotoMeta(null);
+    setPhotoAlt("Garment photo preview");
     setIsProcessingPhoto(true);
 
     try {
-      const processed = await readCompressedImage(file);
+      const dimensions = await readClosetImageDimensions(normalizedFile);
       if (jobId !== photoJobRef.current) return;
-      revokePreviewObjectUrl();
-      setPhotoUrl(processed.dataUrl);
-      setPhotoMeta({ width: processed.width, height: processed.height });
+      if (previousObjectUrl && previousObjectUrl !== previewUrl) {
+        URL.revokeObjectURL(previousObjectUrl);
+      }
+      setPhotoMeta(dimensions);
       const suggestion = getSuggestionForCategory(
         draft.category,
         scanIndexRef.current
@@ -488,16 +533,21 @@ function ItemFormEditor({
       applySuggestion(suggestion, "applied");
     } catch (error) {
       if (jobId !== photoJobRef.current) return;
-      revokePreviewObjectUrl();
+      URL.revokeObjectURL(previewUrl);
+      if (objectUrlRef.current === previewUrl) {
+        objectUrlRef.current = previousObjectUrl;
+      }
       setPhotoUrl(previous.url);
       setPhotoAlt(previous.alt);
       setPhotoMeta(previous.meta);
+      setPhotoFile(previous.file);
+      setPhotoStored(previous.stored);
       setErrors((prev) => ({
         ...prev,
         photo:
           error instanceof Error
             ? error.message
-            : "We couldn't read that photo. Try a JPEG, PNG, or WebP.",
+            : "We couldn't read that photo. Try a JPEG, PNG, WebP, or HEIC photo.",
       }));
     } finally {
       if (jobId === photoJobRef.current) {
@@ -515,37 +565,54 @@ function ItemFormEditor({
   }
 
   async function handleTagPhotoFile(file: File) {
+    const normalizedFile = normalizeClosetImageFile(file);
+    const validationError = validateClosetImageFile(normalizedFile);
+    if (validationError) {
+      setErrors((prev) => ({ ...prev, tagPhoto: validationError }));
+      return;
+    }
+
     const jobId = ++tagPhotoJobRef.current;
     const previous = {
       url: tagPhotoUrl,
       meta: tagPhotoMeta,
+      file: tagPhotoFile,
+      stored: tagPhotoStored,
     };
+    const previousObjectUrl = tagObjectUrlRef.current;
 
     clearError("tagPhoto");
-    revokeTagPreviewObjectUrl();
     const previewUrl = URL.createObjectURL(file);
     tagObjectUrlRef.current = previewUrl;
     setTagPhotoUrl(previewUrl);
+    setTagPhotoFile(normalizedFile);
+    setTagPhotoStored(null);
     setTagPhotoMeta(null);
     setIsProcessingTagPhoto(true);
 
     try {
-      const processed = await readCompressedImage(file, 900);
+      const dimensions = await readClosetImageDimensions(normalizedFile);
       if (jobId !== tagPhotoJobRef.current) return;
-      revokeTagPreviewObjectUrl();
-      setTagPhotoUrl(processed.dataUrl);
-      setTagPhotoMeta({ width: processed.width, height: processed.height });
+      if (previousObjectUrl && previousObjectUrl !== previewUrl) {
+        URL.revokeObjectURL(previousObjectUrl);
+      }
+      if (dimensions) setTagPhotoMeta(dimensions);
     } catch (error) {
       if (jobId !== tagPhotoJobRef.current) return;
-      revokeTagPreviewObjectUrl();
+      URL.revokeObjectURL(previewUrl);
+      if (tagObjectUrlRef.current === previewUrl) {
+        tagObjectUrlRef.current = previousObjectUrl;
+      }
       setTagPhotoUrl(previous.url);
       setTagPhotoMeta(previous.meta);
+      setTagPhotoFile(previous.file);
+      setTagPhotoStored(previous.stored);
       setErrors((prev) => ({
         ...prev,
         tagPhoto:
           error instanceof Error
             ? error.message
-            : "We couldn't read that label photo. Try a JPEG, PNG, or WebP.",
+            : "We couldn't read that label photo. Try a JPEG, PNG, WebP, or HEIC photo.",
       }));
     } finally {
       if (jobId === tagPhotoJobRef.current) {
@@ -567,6 +634,8 @@ function ItemFormEditor({
     revokeTagPreviewObjectUrl();
     setTagPhotoUrl("");
     setTagPhotoMeta(null);
+    setTagPhotoFile(null);
+    setTagPhotoStored(null);
     setIsProcessingTagPhoto(false);
     clearError("tagPhoto");
   }
@@ -735,15 +804,143 @@ function ItemFormEditor({
         (tag, index, list) => tag.length > 0 && list.indexOf(tag) === index
       );
 
+    const isEdit = mode === "edit" && Boolean(item);
     const resolvedPhotoAlt =
       photoAlt.trim() ||
       `Uploaded photo of ${trimmedName || "clothing item"}`;
-    const primaryStoragePath = staticStoragePath(photoUrl);
-    const tagStoragePath = tagPhotoUrl
-      ? staticStoragePath(tagPhotoUrl)
-      : undefined;
+    const resolvedTagAlt = `Care label photo for ${trimmedName || "clothing item"}`;
+
+    if (!itemIdRef.current) itemIdRef.current = createUuid();
+    const targetItemId = itemIdRef.current;
+
+    // Upload selected photos before saving the item. Each upload gets a fresh
+    // owner-scoped object path; if the save does not complete, staged objects
+    // are cleaned up (the API also cleans up on its own write failures).
+    const stagedPaths: string[] = [];
+    let uploadedPrimary: UploadedClosetImage | null = null;
+    let uploadedTag: UploadedClosetImage | null = null;
+
+    try {
+      if (photoFile) {
+        uploadedPrimary = await uploadClosetImage(
+          photoFile,
+          targetItemId,
+          "primary"
+        );
+        stagedPaths.push(
+          uploadedPrimary.storagePath,
+          uploadedPrimary.thumbnailPath
+        );
+      }
+      if (tagPhotoFile) {
+        uploadedTag = await uploadClosetImage(
+          tagPhotoFile,
+          targetItemId,
+          "tag"
+        );
+        stagedPaths.push(uploadedTag.storagePath, uploadedTag.thumbnailPath);
+      }
+    } catch (error) {
+      await removeStagedClosetUploads(stagedPaths);
+      setSubmitError(
+        error instanceof Error
+          ? error.message
+          : "We couldn't upload that photo. Check your connection and try again."
+      );
+      setIsSubmitting(false);
+      return;
+    }
+
+    function buildStoredImagePayload(
+      stored: StoredImageRef,
+      alt: string,
+      width: number | null,
+      height: number | null
+    ): SaveItemPayload["primaryImage"] | null {
+      if (!stored.storagePath) return null;
+      return {
+        storagePath: stored.storagePath,
+        ...(stored.thumbnailPath
+          ? { thumbnailPath: stored.thumbnailPath }
+          : {}),
+        ...(stored.thumbnailWidth !== null
+          ? { thumbnailWidth: stored.thumbnailWidth }
+          : {}),
+        ...(stored.thumbnailHeight !== null
+          ? { thumbnailHeight: stored.thumbnailHeight }
+          : {}),
+        url: "",
+        alt,
+        width,
+        height,
+      };
+    }
+
+    const primaryUploaded: SaveItemPayload["primaryImage"] | null =
+      uploadedPrimary
+        ? {
+            storagePath: uploadedPrimary.storagePath,
+            thumbnailPath: uploadedPrimary.thumbnailPath,
+            thumbnailWidth: uploadedPrimary.thumbnailWidth,
+            thumbnailHeight: uploadedPrimary.thumbnailHeight,
+            url: "",
+            alt: resolvedPhotoAlt,
+            width: uploadedPrimary.width,
+            height: uploadedPrimary.height,
+          }
+        : null;
+
+    const primaryStored =
+      !primaryUploaded && photoStored
+        ? buildStoredImagePayload(
+            photoStored,
+            resolvedPhotoAlt,
+            photoMeta?.width ?? null,
+            photoMeta?.height ?? null
+          )
+        : null;
+
+    const primaryImage: SaveItemPayload["primaryImage"] =
+      primaryUploaded ??
+      primaryStored ?? {
+        url: photoUrl,
+        alt: resolvedPhotoAlt,
+        width: photoMeta?.width ?? null,
+        height: photoMeta?.height ?? null,
+      };
+
+    let tagImage: SaveItemPayload["tagImage"] = null;
+    if (tagPhotoUrl) {
+      if (uploadedTag) {
+        tagImage = {
+          storagePath: uploadedTag.storagePath,
+          thumbnailPath: uploadedTag.thumbnailPath,
+          thumbnailWidth: uploadedTag.thumbnailWidth,
+          thumbnailHeight: uploadedTag.thumbnailHeight,
+          url: "",
+          alt: resolvedTagAlt,
+          width: uploadedTag.width,
+          height: uploadedTag.height,
+        };
+      } else if (tagPhotoStored) {
+        tagImage = buildStoredImagePayload(
+          tagPhotoStored,
+          resolvedTagAlt,
+          tagPhotoMeta?.width ?? null,
+          tagPhotoMeta?.height ?? null
+        );
+      } else {
+        tagImage = {
+          url: tagPhotoUrl,
+          alt: resolvedTagAlt,
+          width: tagPhotoMeta?.width ?? null,
+          height: tagPhotoMeta?.height ?? null,
+        };
+      }
+    }
 
     const payload: SaveItemPayload = {
+      ...(isEdit ? {} : { id: targetItemId }),
       name: trimmedName,
       category: draft.category,
       subcategory: trimmedSubcategory,
@@ -756,25 +953,11 @@ function ItemFormEditor({
       styleTags,
       formality: draft.formality,
       status: draft.status,
-      imageUrl: photoUrl,
+      imageUrl: primaryUploaded || primaryStored ? "" : photoUrl,
       imageAlt: resolvedPhotoAlt,
       favorite: item?.favorite ?? false,
-      primaryImage: {
-        ...(primaryStoragePath ? { storagePath: primaryStoragePath } : {}),
-        url: photoUrl,
-        alt: resolvedPhotoAlt,
-        width: photoMeta?.width ?? existingImage?.width ?? null,
-        height: photoMeta?.height ?? existingImage?.height ?? null,
-      },
-      tagImage: tagPhotoUrl
-        ? {
-            ...(tagStoragePath ? { storagePath: tagStoragePath } : {}),
-            url: tagPhotoUrl,
-            alt: `Care label photo for ${trimmedName || "clothing item"}`,
-            width: tagPhotoMeta?.width ?? existingTagImage?.width ?? null,
-            height: tagPhotoMeta?.height ?? existingTagImage?.height ?? null,
-          }
-        : null,
+      primaryImage,
+      tagImage,
       garmentMeasurement: hasAnyMeasurement
         ? {
             unit: measurementDraft.unit,
@@ -789,7 +972,6 @@ function ItemFormEditor({
         : null,
     };
 
-    const isEdit = mode === "edit" && Boolean(item);
     const endpoint = isEdit && item ? `/api/closet/${item.id}` : "/api/closet";
 
     try {
@@ -801,6 +983,7 @@ function ItemFormEditor({
 
       const data: unknown = await response.json().catch(() => null);
       if (!response.ok) {
+        await removeStagedClosetUploads(stagedPaths);
         setSubmitError(
           extractApiError(data) ??
             "We couldn't save this piece. Check your connection and try again."
@@ -811,9 +994,10 @@ function ItemFormEditor({
 
       const saved = (data as { item?: { id?: unknown } } | null)?.item;
       const savedItemId =
-        typeof saved?.id === "string" ? saved.id : item?.id;
-      router.push(savedItemId ? `/closet?item=${savedItemId}` : "/closet");
+        typeof saved?.id === "string" ? saved.id : targetItemId;
+      router.push(`/closet?item=${savedItemId}`);
     } catch {
+      await removeStagedClosetUploads(stagedPaths);
       setSubmitError(
         "We couldn't reach the server to save this piece. Check your connection and try again."
       );
@@ -932,7 +1116,7 @@ function ItemFormEditor({
                   src={photoUrl}
                   alt="Garment photo preview"
                   fill
-                  unoptimized={isInlineImageSrc(photoUrl)}
+                  unoptimized={shouldBypassImageOptimization(photoUrl)}
                   sizes="(min-width: 1024px) 420px, (min-width: 640px) 70vw, 100vw"
                   className="object-cover"
                 />
@@ -945,7 +1129,7 @@ function ItemFormEditor({
                       className="h-3.5 w-3.5 animate-spin"
                       aria-hidden="true"
                     />
-                    Preparing photo...
+                    Checking photo...
                   </div>
                 ) : null}
               </div>
@@ -1013,7 +1197,8 @@ function ItemFormEditor({
           <p className="text-label-sm text-on-surface-variant">
             {photoUrl ? (
               <>
-                Photo previews stay on this device.{" "}
+                Photos upload privately to your account and are shown only to
+                you.{" "}
                 <button
                   type="button"
                   onClick={handleUseSamplePhoto}
@@ -1079,7 +1264,7 @@ function ItemFormEditor({
                     src={tagPhotoUrl}
                     alt="Tag or care-label photo preview"
                     fill
-                    unoptimized={isInlineImageSrc(tagPhotoUrl)}
+                    unoptimized={shouldBypassImageOptimization(tagPhotoUrl)}
                     sizes="48px"
                     className="object-cover"
                   />
@@ -1087,7 +1272,7 @@ function ItemFormEditor({
                 <div className="min-w-0 flex-1">
                   <p className="text-label-md text-on-surface">
                     {isProcessingTagPhoto
-                      ? "Preparing label photo..."
+                      ? "Checking label photo..."
                       : "Label photo attached"}
                   </p>
                   <p className="text-label-sm text-on-surface-variant">

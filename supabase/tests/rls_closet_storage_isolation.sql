@@ -1,0 +1,80 @@
+-- RLS / Owner Isolation Tests — Private Closet Images Storage (Phase 3C)
+-- Run against a Supabase project with the Phase 3C migrations applied
+-- (20261224010000_closet_images_storage.sql and
+-- 20261224020000_closet_images_policy_dedupe.sql).
+--
+-- Canonical bucket: `closet-images` (private, file_size_limit 10 MiB,
+-- allowed_mime_types = image/webp). Objects live at:
+--   closet-images/<user-id>/<item-id>/<primary|tag>/<uuid>.webp
+--   closet-images/<user-id>/<item-id>/<primary|tag>/<uuid>-thumb.webp
+--
+-- The same scenarios are exercised at the Storage REST API level with two
+-- authenticated users plus anonymous requests during Phase 3C verification:
+--   - owner upload / list / read / update / delete succeeds
+--   - anonymous upload / list / read / delete is rejected
+--   - user B upload / list / read / update / delete against user A's folder is
+--     rejected
+--   - signed URLs are required to read objects, are short-lived, and tampering
+--     with the token fails
+--   - bucket rejects non-WebP and oversized uploads
+--
+-- Each block below documents the expected policy result under a given
+-- authenticated context (`auth.uid()`); run the equivalent request through
+-- Storage REST or `supabase test db` with the matching user's JWT.
+
+------------------------------------------------------------------------
+-- Test 1: Owner — full object lifecycle inside own folder
+------------------------------------------------------------------------
+-- (as user A, path = '<user-a-id>/<item-id>/primary/<uuid>.webp')
+-- POST   /storage/v1/object/closet-images/<user-a-id>/<item-id>/primary/<uuid>.webp
+--   Expected: 200, object created
+-- GET    /storage/v1/object/authenticated/closet-images/<path>
+--   Expected: 200, owner can read processed WebP
+-- POST   /storage/v1/object/list/closet-images (prefix = '<user-a-id>/')
+--   Expected: 200, object listed
+-- PUT    /storage/v1/object/closet-images/<path>
+--   Expected: 200, owner can update object
+-- DELETE /storage/v1/object/closet-images/<path>
+--   Expected: 200, owner can remove original/thumbnail
+
+------------------------------------------------------------------------
+-- Test 2: Anonymous — no access
+------------------------------------------------------------------------
+-- (without Authorization header)
+-- POST   /storage/v1/object/closet-images/<user-a-id>/<item-id>/primary/<uuid>.webp
+--   Expected: 401/403, rejected
+-- GET    /storage/v1/object/authenticated/closet-images/<path>
+--   Expected: 400/401/403, rejected (bucket is private; no public URL)
+-- POST   /storage/v1/object/list/closet-images
+--   Expected: 401/403, rejected
+-- DELETE /storage/v1/object/closet-images/<path>
+--   Expected: 401/403, rejected
+
+------------------------------------------------------------------------
+-- Test 3: Cross-user — user B cannot touch user A's objects
+------------------------------------------------------------------------
+-- (as user B)
+-- POST   /storage/v1/object/closet-images/<user-a-id>/<item-id>/primary/<uuid>.webp
+--   Expected: 403, rejected by insert policy with_check
+-- GET    /storage/v1/object/authenticated/closet-images/<user-a-id>/<path>
+--   Expected: 400/403, rejected by select policy
+-- PUT    /storage/v1/object/closet-images/<user-a-id>/<path>
+--   Expected: 403, rejected by update policy
+-- DELETE /storage/v1/object/closet-images/<user-a-id>/<path>
+--   Expected: 200 with no objects removed (delete policy filters to 0 rows)
+-- GET    /storage/v1/object/sign/closet-images/<user-a-id>/<path>
+--   Expected: 400/403, signing rejected; signed URL absent
+
+------------------------------------------------------------------------
+-- Test 4: Bucket configuration
+------------------------------------------------------------------------
+-- select id, public, file_size_limit, allowed_mime_types
+-- from storage.buckets where id = 'closet-images';
+--   Expected: public = false, file_size_limit = 10485760,
+--             allowed_mime_types = {image/webp}
+-- select policyname, cmd from pg_policies
+-- where schemaname = 'storage' and tablename = 'objects'
+--   and policyname like 'Closet image owners can %';
+--   Expected: exactly one policy each for SELECT, INSERT, UPDATE, DELETE,
+--             all scoped to the first folder = auth.uid() and bucket_id =
+--             'closet-images'

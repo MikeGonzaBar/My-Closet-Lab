@@ -1,5 +1,18 @@
 import { createClient } from "@/lib/supabase/server";
 import { updateWardrobeItemSchema } from "@/features/closet/validation";
+import {
+  collectClosetInputStoragePaths,
+  collectClosetRowStoragePaths,
+  existingClosetStoragePaths,
+  isOwnedClosetStoragePath,
+  removeClosetStoragePaths,
+  removeUnreferencedClosetStoragePaths,
+  withSignedClosetRows,
+} from "@/lib/storage/closet-images";
+import {
+  isClosetImageStoragePath,
+  isClosetImageThumbnailPath,
+} from "@/lib/storage/closet-paths";
 
 type Row = Record<string, unknown>;
 
@@ -66,6 +79,9 @@ const IMAGE_SNAPSHOT_COLUMNS = [
   "is_primary",
   "width",
   "height",
+  "thumbnail_path",
+  "thumbnail_width",
+  "thumbnail_height",
   "created_at",
 ] as const;
 
@@ -118,7 +134,8 @@ export async function GET(
     return json({ error: "Not found" }, 404);
   }
 
-  return json({ item: data }, 200);
+  const [signedItem] = await withSignedClosetRows(supabase, [data as Row]);
+  return json({ item: signedItem }, 200);
 }
 
 export async function PATCH(
@@ -150,6 +167,34 @@ export async function PATCH(
   }
   const input = parsed.data;
 
+  // Private media paths may only use this item's own Storage folder for the
+  // matching kind, with a matching thumbnail sibling.
+  for (const [kind, image] of [
+    ["primary", input.primaryImage],
+    ["tag", input.tagImage],
+  ] as const) {
+    if (!image) continue;
+    if (
+      image.storagePath !== undefined &&
+      !isClosetImageStoragePath(userId, id, kind, image.storagePath)
+    ) {
+      return json({ error: "Invalid image storage path." }, 422);
+    }
+    if (
+      image.thumbnailPath !== undefined &&
+      (image.storagePath === undefined ||
+        !isClosetImageThumbnailPath(
+          userId,
+          id,
+          kind,
+          image.storagePath,
+          image.thumbnailPath
+        ))
+    ) {
+      return json({ error: "Invalid image storage path." }, 422);
+    }
+  }
+
   // Snapshot the owned item with its photo / measurement rows so a failed
   // child write can be rolled back instead of leaving a partial save behind.
   const { data: beforeData, error: loadError } = await supabase
@@ -175,6 +220,37 @@ export async function PATCH(
     beforeImages.find((image) => image.is_primary !== true) ?? null;
   const measurementRow = beforeMeasurements[0] ?? null;
   const beforeName = typeof before.name === "string" ? before.name : "piece";
+
+  const oldStoragePaths = collectClosetRowStoragePaths([before], userId);
+  const oldStoragePathSet = new Set(oldStoragePaths);
+  const inputStoragePaths = collectClosetInputStoragePaths(
+    [input.primaryImage, input.tagImage],
+    userId
+  );
+  // Objects uploaded for this save (not already referenced by the snapshot).
+  const stagedStoragePaths = inputStoragePaths.filter(
+    (path) => !oldStoragePathSet.has(path)
+  );
+  if (stagedStoragePaths.length > 0) {
+    const existingUploads = await existingClosetStoragePaths(
+      supabase,
+      stagedStoragePaths
+    );
+    if (!existingUploads) {
+      return json(
+        { error: "We couldn't verify the uploaded photos right now." },
+        500
+      );
+    }
+    if (stagedStoragePaths.some((path) => !existingUploads.has(path))) {
+      return json(
+        {
+          error: "One of the photos didn't finish uploading. Please try again.",
+        },
+        422
+      );
+    }
+  }
 
   async function rollback(): Promise<boolean> {
     const { error: itemError } = await supabase
@@ -214,6 +290,12 @@ export async function PATCH(
       if (restoreMeasurementsError) return false;
     }
 
+    // The snapshot is intact again, so staged uploads have no DB references.
+    await removeUnreferencedClosetStoragePaths(
+      supabase,
+      userId,
+      stagedStoragePaths
+    );
     return true;
   }
 
@@ -237,7 +319,12 @@ export async function PATCH(
   if (input.imageAlt !== undefined) itemUpdate.image_alt = input.imageAlt;
   if (input.favorite !== undefined) itemUpdate.favorite = input.favorite;
   if (input.primaryImage) {
-    itemUpdate.image_url = input.primaryImage.url;
+    const primaryPrivate =
+      input.primaryImage.storagePath !== undefined &&
+      isOwnedClosetStoragePath(userId, input.primaryImage.storagePath);
+    itemUpdate.image_url = primaryPrivate
+      ? ""
+      : (input.primaryImage.url ?? "");
     if (input.primaryImage.alt !== undefined) {
       itemUpdate.image_alt = input.primaryImage.alt;
     }
@@ -264,6 +351,68 @@ export async function PATCH(
     return json({ error: updateError.message }, 500);
   }
 
+  /**
+   * Builds the column values for a primary/tag image row. Private Storage
+   * images keep their owner-scoped paths, blank the stored URL column, and
+   * refresh thumbnail metadata; legacy/sample images fall back to a `local/`
+   * storage path plus their stored URL.
+   */
+  function buildImageValues(
+    image: NonNullable<typeof input.primaryImage>,
+    existingRow: Row | null,
+    kind: "primary" | "tag",
+    fallbackAlt: string
+  ): Row {
+    const privateBacked =
+      image.storagePath !== undefined &&
+      isOwnedClosetStoragePath(userId, image.storagePath);
+    const pathChanged =
+      privateBacked &&
+      (!existingRow || image.storagePath !== existingRow.storage_path);
+    const values: Row = {
+      url: privateBacked ? "" : (image.url ?? ""),
+      alt:
+        image.alt ??
+        (typeof existingRow?.alt === "string" && existingRow.alt
+          ? existingRow.alt
+          : fallbackAlt),
+      width:
+        image.width !== undefined
+          ? image.width
+          : ((existingRow?.width as number | null | undefined) ?? null),
+      height:
+        image.height !== undefined
+          ? image.height
+          : ((existingRow?.height as number | null | undefined) ?? null),
+    };
+
+    if (privateBacked) {
+      values.storage_path = image.storagePath;
+      if (image.thumbnailPath !== undefined) {
+        values.thumbnail_path = image.thumbnailPath;
+      } else if (pathChanged) {
+        values.thumbnail_path = null;
+      }
+      if (image.thumbnailWidth !== undefined) {
+        values.thumbnail_width = image.thumbnailWidth;
+      } else if (pathChanged) {
+        values.thumbnail_width = null;
+      }
+      if (image.thumbnailHeight !== undefined) {
+        values.thumbnail_height = image.thumbnailHeight;
+      } else if (pathChanged) {
+        values.thumbnail_height = null;
+      }
+    } else {
+      values.storage_path = `local/${id}/${kind}`;
+      values.thumbnail_path = null;
+      values.thumbnail_width = null;
+      values.thumbnail_height = null;
+    }
+
+    return values;
+  }
+
   async function syncRelations(): Promise<string | null> {
     // Primary photo row
     if (input.primaryImage) {
@@ -271,23 +420,14 @@ export async function PATCH(
       const primaryAlt =
         primaryInput.alt ??
         input.imageAlt ??
-        (typeof primaryRow?.alt === "string" ? primaryRow.alt : "");
+        (typeof before.image_alt === "string" ? before.image_alt : "");
       if (primaryRow) {
-        const imageUpdate: Row = {
-          url: primaryInput.url,
-          alt: primaryAlt,
-          width:
-            primaryInput.width !== undefined
-              ? primaryInput.width
-              : (primaryRow.width ?? null),
-          height:
-            primaryInput.height !== undefined
-              ? primaryInput.height
-              : (primaryRow.height ?? null),
-        };
-        if (primaryInput.storagePath !== undefined) {
-          imageUpdate.storage_path = primaryInput.storagePath;
-        }
+        const imageUpdate = buildImageValues(
+          primaryInput,
+          primaryRow,
+          "primary",
+          primaryAlt
+        );
         const { error } = await supabase
           .from("item_images")
           .update(imageUpdate)
@@ -295,17 +435,18 @@ export async function PATCH(
           .eq("user_id", userId);
         if (error) return `Could not save the primary photo: ${error.message}`;
       } else {
+        const imageInsert = buildImageValues(
+          primaryInput,
+          null,
+          "primary",
+          primaryAlt ||
+            (typeof before.image_alt === "string" ? before.image_alt : "")
+        );
         const { error } = await supabase.from("item_images").insert({
           user_id: userId,
           item_id: id,
-          storage_path: primaryInput.storagePath ?? `local/${id}/primary`,
-          url: primaryInput.url,
-          alt:
-            primaryAlt ||
-            (typeof before.image_alt === "string" ? before.image_alt : ""),
+          ...imageInsert,
           is_primary: true,
-          width: primaryInput.width ?? null,
-          height: primaryInput.height ?? null,
           created_at: now,
         });
         if (error) return `Could not save the primary photo: ${error.message}`;
@@ -361,37 +502,25 @@ export async function PATCH(
           ? tagRow.alt
           : `Care label photo for ${beforeName}`);
       if (tagRow) {
-        const tagUpdate: Row = {
-          url: tagInput.url,
-          alt: tagAlt,
-          width:
-            tagInput.width !== undefined
-              ? tagInput.width
-              : (tagRow.width ?? null),
-          height:
-            tagInput.height !== undefined
-              ? tagInput.height
-              : (tagRow.height ?? null),
-        };
-        if (tagInput.storagePath !== undefined) {
-          tagUpdate.storage_path = tagInput.storagePath;
-        }
+        const imageUpdate = buildImageValues(
+          tagInput,
+          tagRow,
+          "tag",
+          tagAlt
+        );
         const { error } = await supabase
           .from("item_images")
-          .update(tagUpdate)
+          .update(imageUpdate)
           .eq("id", tagRow.id)
           .eq("user_id", userId);
         if (error) return `Could not save the label photo: ${error.message}`;
       } else {
+        const imageInsert = buildImageValues(tagInput, null, "tag", tagAlt);
         const { error } = await supabase.from("item_images").insert({
           user_id: userId,
           item_id: id,
-          storage_path: tagInput.storagePath ?? `local/${id}/tag`,
-          url: tagInput.url,
-          alt: tagAlt,
+          ...imageInsert,
           is_primary: false,
-          width: tagInput.width ?? null,
-          height: tagInput.height ?? null,
           created_at: now,
         });
         if (error) return `Could not save the label photo: ${error.message}`;
@@ -471,7 +600,22 @@ export async function PATCH(
     );
   }
 
-  return json({ item: finalItem }, 200);
+  // Remove replaced/removed private objects only after the database points at
+  // the new set. Unsaved staged objects were already removed during rollback.
+  const finalStoragePathSet = new Set(
+    collectClosetRowStoragePaths([finalItem], userId)
+  );
+  const staleStoragePaths = oldStoragePaths.filter(
+    (path) => !finalStoragePathSet.has(path)
+  );
+  if (staleStoragePaths.length > 0) {
+    await removeClosetStoragePaths(supabase, staleStoragePaths);
+  }
+
+  const [signedItem] = await withSignedClosetRows(supabase, [
+    finalItem as Row,
+  ]);
+  return json({ item: signedItem }, 200);
 }
 
 export async function DELETE(
@@ -514,5 +658,6 @@ export async function DELETE(
     return json({ error: "Not found" }, 404);
   }
 
-  return json({ item: data, archived: true }, 200);
+  const [signedItem] = await withSignedClosetRows(supabase, [data as Row]);
+  return json({ item: signedItem, archived: true }, 200);
 }

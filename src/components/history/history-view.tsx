@@ -8,7 +8,7 @@ import { useMockDatabase, useMockStoreHydrated } from "@/data/hooks";
 import { outfitsRepository } from "@/features/outfits/repository";
 import { buildOutfitView, type OutfitView } from "@/features/outfits/selectors";
 import { formatShortDate } from "@/lib/dates";
-import { isInlineImageSrc, cn } from "@/lib/utils";
+import { shouldBypassImageOptimization, cn } from "@/lib/utils";
 
 type HistoryTab = "All" | "Saved" | "Worn";
 
@@ -126,7 +126,7 @@ export function HistoryView() {
                         src={piece.item.imageUrl}
                         alt={piece.item.imageAlt}
                         fill
-                        unoptimized={isInlineImageSrc(piece.item.imageUrl)}
+                        unoptimized={shouldBypassImageOptimization(piece.item.imageUrl)}
                         sizes="(max-width: 768px) 50vw, 25vw"
                         className="object-cover"
                       />

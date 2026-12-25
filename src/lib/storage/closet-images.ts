@@ -1,0 +1,257 @@
+import "server-only";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import {
+  CLOSET_IMAGE_BUCKET,
+  buildClosetImageUploadPaths,
+  isOwnedClosetStoragePath,
+  type ClosetImageKind,
+} from "@/lib/storage/closet-paths";
+
+export {
+  CLOSET_IMAGE_BUCKET,
+  buildClosetImageUploadPaths,
+  isOwnedClosetStoragePath,
+  type ClosetImageKind,
+};
+
+export const CLOSET_IMAGE_SIGNED_URL_TTL_SECONDS = 900;
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  return value as Record<string, unknown>;
+}
+
+export function collectClosetInputStoragePaths(
+  images: Array<
+    | { storagePath?: string; thumbnailPath?: string }
+    | null
+    | undefined
+  >,
+  userId: string
+): string[] {
+  const paths: string[] = [];
+  for (const image of images) {
+    if (!image) continue;
+    if (isOwnedClosetStoragePath(userId, image.storagePath)) {
+      paths.push(image.storagePath);
+    }
+    if (isOwnedClosetStoragePath(userId, image.thumbnailPath)) {
+      paths.push(image.thumbnailPath);
+    }
+  }
+  return [...new Set(paths)];
+}
+
+export function collectClosetRowStoragePaths(
+  rows: unknown[],
+  userId: string
+): string[] {
+  const paths: string[] = [];
+  for (const row of rows) {
+    const record = asRecord(row);
+    const images = Array.isArray(record?.item_images)
+      ? (record?.item_images as unknown[])
+      : [];
+    for (const image of images) {
+      const imageRecord = asRecord(image);
+      if (!imageRecord) continue;
+      if (isOwnedClosetStoragePath(userId, imageRecord.storage_path)) {
+        paths.push(imageRecord.storage_path);
+      }
+      if (isOwnedClosetStoragePath(userId, imageRecord.thumbnail_path)) {
+        paths.push(imageRecord.thumbnail_path);
+      }
+    }
+  }
+  return [...new Set(paths)];
+}
+
+/**
+ * Returns which of `paths` currently exist in the private bucket using
+ * owner-scoped signing (no bytes are downloaded). `null` means the check
+ * itself failed.
+ */
+export async function existingClosetStoragePaths(
+  supabase: SupabaseClient,
+  paths: string[]
+): Promise<Set<string> | null> {
+  const unique = [...new Set(paths.filter(Boolean))];
+  if (unique.length === 0) return new Set();
+  const { data, error } = await supabase.storage
+    .from(CLOSET_IMAGE_BUCKET)
+    .createSignedUrls(unique, 60);
+  if (error || !Array.isArray(data)) return null;
+  const found = new Set<string>();
+  for (const entry of data) {
+    if (
+      entry &&
+      typeof entry.path === "string" &&
+      typeof entry.signedUrl === "string" &&
+      entry.signedUrl &&
+      !entry.error
+    ) {
+      found.add(entry.path);
+    }
+  }
+  return found;
+}
+
+/** All private Storage paths currently referenced by the user's `item_images`. */
+export async function getReferencedClosetStoragePaths(
+  supabase: SupabaseClient,
+  userId: string
+): Promise<Set<string> | null> {
+  const { data, error } = await supabase
+    .from("item_images")
+    .select("storage_path, thumbnail_path")
+    .eq("user_id", userId);
+  if (error) return null;
+  const referenced = new Set<string>();
+  for (const row of data ?? []) {
+    if (typeof row.storage_path === "string") referenced.add(row.storage_path);
+    if (typeof row.thumbnail_path === "string") {
+      referenced.add(row.thumbnail_path);
+    }
+  }
+  return referenced;
+}
+
+/**
+ * Removes only paths not referenced by any saved `item_images` row. Used for
+ * failure cleanup so a crafted request that reuses an existing item's media
+ * paths can never delete that item's files.
+ */
+export async function removeUnreferencedClosetStoragePaths(
+  supabase: SupabaseClient,
+  userId: string,
+  paths: string[]
+): Promise<boolean> {
+  const referenced = await getReferencedClosetStoragePaths(supabase, userId);
+  if (!referenced) return false;
+  return removeClosetStoragePaths(
+    supabase,
+    paths.filter((path) => !referenced.has(path))
+  );
+}
+
+export async function removeClosetStoragePaths(
+  supabase: SupabaseClient,
+  paths: string[]
+): Promise<boolean> {
+  const unique = [...new Set(paths.filter(Boolean))];
+  if (unique.length === 0) return true;
+  const { error } = await supabase.storage
+    .from(CLOSET_IMAGE_BUCKET)
+    .remove(unique);
+  return !error;
+}
+
+/**
+ * Replaces stored private paths with short-lived signed URLs on API response
+ * rows. Nothing is written back to the database. Legacy rows (static sample
+ * paths, local prototype paths, or Phase 3B data URLs) keep their stored URL.
+ */
+export async function withSignedClosetRows<
+  T extends Record<string, unknown>,
+>(supabase: SupabaseClient, rows: T[]): Promise<T[]> {
+  if (rows.length === 0) return rows;
+
+  const pathSet = new Set<string>();
+  for (const row of rows) {
+    const userId = typeof row.user_id === "string" ? row.user_id : null;
+    if (!userId) continue;
+    const images = Array.isArray(row.item_images) ? row.item_images : [];
+    for (const image of images) {
+      const record = asRecord(image);
+      if (!record) continue;
+      if (isOwnedClosetStoragePath(userId, record.storage_path)) {
+        pathSet.add(record.storage_path);
+      }
+      if (isOwnedClosetStoragePath(userId, record.thumbnail_path)) {
+        pathSet.add(record.thumbnail_path);
+      }
+    }
+  }
+
+  const signedByPath = new Map<string, string>();
+  if (pathSet.size > 0) {
+    const paths = [...pathSet];
+    const { data, error } = await supabase.storage
+      .from(CLOSET_IMAGE_BUCKET)
+      .createSignedUrls(paths, CLOSET_IMAGE_SIGNED_URL_TTL_SECONDS);
+    if (!error && Array.isArray(data)) {
+      for (const entry of data) {
+        if (
+          entry &&
+          typeof entry.path === "string" &&
+          typeof entry.signedUrl === "string" &&
+          entry.signedUrl &&
+          !entry.error
+        ) {
+          signedByPath.set(entry.path, entry.signedUrl);
+        }
+      }
+    }
+  }
+
+  return rows.map((row) => {
+    const rowUserId = typeof row.user_id === "string" ? row.user_id : null;
+    const images = Array.isArray(row.item_images) ? row.item_images : [];
+
+    const signedImages = images.map((image) => {
+      const record = asRecord(image);
+      if (!record) return image;
+      const userId =
+        typeof record.user_id === "string" ? record.user_id : rowUserId;
+      const storagePath =
+        typeof record.storage_path === "string" ? record.storage_path : "";
+      const thumbnailPath =
+        typeof record.thumbnail_path === "string"
+          ? record.thumbnail_path
+          : null;
+
+      if (userId && isOwnedClosetStoragePath(userId, storagePath)) {
+        return {
+          ...record,
+          url: signedByPath.get(storagePath) ?? "",
+          thumbnail_url:
+            thumbnailPath && isOwnedClosetStoragePath(userId, thumbnailPath)
+              ? (signedByPath.get(thumbnailPath) ?? null)
+              : null,
+        };
+      }
+
+      return { ...record, thumbnail_url: null };
+    });
+
+    const primary =
+      signedImages
+        .map((image) => asRecord(image))
+        .find((image) => image && image.is_primary === true) ?? null;
+    const primaryUrl =
+      primary && typeof primary.url === "string" && primary.url
+        ? primary.url
+        : null;
+    const primaryAlt =
+      primary && typeof primary.alt === "string" && primary.alt
+        ? primary.alt
+        : null;
+    const thumbnailUrl =
+      primary && typeof primary.thumbnail_url === "string"
+        ? primary.thumbnail_url
+        : null;
+
+    return {
+      ...row,
+      item_images: signedImages,
+      image_url:
+        primaryUrl ??
+        (typeof row.image_url === "string" ? row.image_url : ""),
+      image_thumbnail_url: thumbnailUrl,
+      image_alt:
+        typeof row.image_alt === "string" && row.image_alt
+          ? row.image_alt
+          : (primaryAlt ?? ""),
+    };
+  });
+}

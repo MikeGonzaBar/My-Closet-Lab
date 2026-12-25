@@ -3,6 +3,17 @@ import {
   createWardrobeItemSchema,
   listClosetQuerySchema,
 } from "@/features/closet/validation";
+import {
+  collectClosetInputStoragePaths,
+  existingClosetStoragePaths,
+  isOwnedClosetStoragePath,
+  removeUnreferencedClosetStoragePaths,
+  withSignedClosetRows,
+} from "@/lib/storage/closet-images";
+import {
+  isClosetImageStoragePath,
+  isClosetImageThumbnailPath,
+} from "@/lib/storage/closet-paths";
 
 function json(data: unknown, status: number): Response {
   return new Response(JSON.stringify(data), {
@@ -69,10 +80,10 @@ export async function GET(request: Request) {
   // Search runs in JS so every descriptive field (brand, color, fabric, fit,
   // size, subcategory, name) is matched consistently without PostgREST filter
   // syntax leaking user input.
-  let items = data ?? [];
+  let items = (data ?? []) as Record<string, unknown>[];
   const search = parsed.data.query?.trim().toLowerCase();
   if (search) {
-    items = items.filter((row: Record<string, unknown>) => {
+    items = items.filter((row) => {
       const haystack = [
         row.name,
         row.brand,
@@ -91,26 +102,27 @@ export async function GET(request: Request) {
 
   if (parsed.data.sort) {
     const sort = parsed.data.sort;
-    items = [...items].sort(
-      (a: Record<string, unknown>, b: Record<string, unknown>) => {
-        const aCount = typeof a.wear_count === "number" ? a.wear_count : 0;
-        const bCount = typeof b.wear_count === "number" ? b.wear_count : 0;
-        const aCreated = typeof a.created_at === "string" ? a.created_at : "";
-        const bCreated = typeof b.created_at === "string" ? b.created_at : "";
-        if (sort === "most-worn") {
-          return bCount - aCount || bCreated.localeCompare(aCreated);
-        }
-        if (sort === "least-worn") {
-          const aName = typeof a.name === "string" ? a.name : "";
-          const bName = typeof b.name === "string" ? b.name : "";
-          return aCount - bCount || aName.localeCompare(bName);
-        }
-        return bCreated.localeCompare(aCreated);
+    items = [...items].sort((a, b) => {
+      const aCount = typeof a.wear_count === "number" ? a.wear_count : 0;
+      const bCount = typeof b.wear_count === "number" ? b.wear_count : 0;
+      const aCreated = typeof a.created_at === "string" ? a.created_at : "";
+      const bCreated = typeof b.created_at === "string" ? b.created_at : "";
+      if (sort === "most-worn") {
+        return bCount - aCount || bCreated.localeCompare(aCreated);
       }
-    );
+      if (sort === "least-worn") {
+        const aName = typeof a.name === "string" ? a.name : "";
+        const bName = typeof b.name === "string" ? b.name : "";
+        return aCount - bCount || aName.localeCompare(bName);
+      }
+      return bCreated.localeCompare(aCreated);
+    });
   }
 
-  return json({ items }, 200);
+  // Storage-backed image rows are returned with short-lived signed URLs; the
+  // stored private paths themselves are never exposed as public URLs.
+  const signedItems = await withSignedClosetRows(supabase, items);
+  return json({ items: signedItems }, 200);
 }
 
 export async function POST(request: Request) {
@@ -138,11 +150,75 @@ export async function POST(request: Request) {
   const userId = user.id;
   const input = parsed.data;
   const now = new Date().toISOString();
-  const itemId = crypto.randomUUID();
+  const itemId = input.id ?? crypto.randomUUID();
   const status = input.status ?? "available";
   const primary = input.primaryImage;
   const tag = input.tagImage ?? null;
   const garmentMeasurement = input.garmentMeasurement ?? null;
+
+  // Claiming an existing item id must fail before any Storage cleanup so a
+  // crafted retry can never prune the original item's media.
+  const { data: existingItem, error: existingError } = await supabase
+    .from("wardrobe_items")
+    .select("id")
+    .eq("id", itemId)
+    .maybeSingle();
+  if (existingError) {
+    return json({ error: "We couldn't check that item id right now." }, 500);
+  }
+  if (existingItem) {
+    return json({ error: "An item with that id already exists." }, 409);
+  }
+
+  // Private upload paths must live in this item's own Storage folder for the
+  // matching primary/tag kind, with a matching thumbnail sibling. This stops
+  // saves from attaching (and later pruning) another item's media.
+  for (const [kind, image] of [
+    ["primary", primary],
+    ["tag", tag],
+  ] as const) {
+    if (!image) continue;
+    if (
+      image.storagePath !== undefined &&
+      !isClosetImageStoragePath(userId, itemId, kind, image.storagePath)
+    ) {
+      return json({ error: "Invalid image storage path." }, 422);
+    }
+    if (
+      image.thumbnailPath !== undefined &&
+      (image.storagePath === undefined ||
+        !isClosetImageThumbnailPath(
+          userId,
+          itemId,
+          kind,
+          image.storagePath,
+          image.thumbnailPath
+        ))
+    ) {
+      return json({ error: "Invalid image storage path." }, 422);
+    }
+  }
+
+  const uploadedPaths = collectClosetInputStoragePaths([primary, tag], userId);
+  const existingUploads = await existingClosetStoragePaths(
+    supabase,
+    uploadedPaths
+  );
+  if (!existingUploads) {
+    return json({ error: "We couldn't verify the uploaded photos right now." }, 500);
+  }
+  if (uploadedPaths.some((path) => !existingUploads.has(path))) {
+    return json(
+      { error: "One of the photos didn't finish uploading. Please try again." },
+      422
+    );
+  }
+
+  const primaryStorageBacked = Boolean(
+    primary &&
+      primary.storagePath !== undefined &&
+      isOwnedClosetStoragePath(userId, primary.storagePath)
+  );
 
   const insertRow: Record<string, unknown> = {
     id: itemId,
@@ -159,7 +235,11 @@ export async function POST(request: Request) {
     style_tags: input.styleTags ?? [],
     formality: input.formality ?? "casual",
     status,
-    image_url: primary?.url ?? input.imageUrl ?? "",
+    image_url: primary
+      ? primaryStorageBacked
+        ? ""
+        : (primary.url ?? "")
+      : (input.imageUrl ?? ""),
     image_alt: primary?.alt ?? input.imageAlt ?? "",
     favorite: input.favorite ?? false,
     wear_count: 0,
@@ -169,32 +249,49 @@ export async function POST(request: Request) {
     updated_at: now,
   };
 
+  function buildImageRow(
+    image: NonNullable<typeof primary>,
+    isPrimary: boolean,
+    fallbackStoragePath: string,
+    fallbackAlt: string
+  ): Record<string, unknown> {
+    const storageBacked = isOwnedClosetStoragePath(userId, image.storagePath);
+    return {
+      user_id: userId,
+      item_id: itemId,
+      storage_path: storageBacked ? image.storagePath : fallbackStoragePath,
+      thumbnail_path: storageBacked ? (image.thumbnailPath ?? null) : null,
+      url: storageBacked ? "" : (image.url ?? ""),
+      alt: image.alt ?? fallbackAlt,
+      is_primary: isPrimary,
+      width: image.width ?? null,
+      height: image.height ?? null,
+      thumbnail_width: storageBacked ? (image.thumbnailWidth ?? null) : null,
+      thumbnail_height: storageBacked ? (image.thumbnailHeight ?? null) : null,
+      created_at: now,
+    };
+  }
+
   const imageRows: Record<string, unknown>[] = [];
   if (primary) {
-    imageRows.push({
-      user_id: userId,
-      item_id: itemId,
-      storage_path: primary.storagePath ?? `local/${itemId}/primary`,
-      url: primary.url,
-      alt: primary.alt ?? input.imageAlt ?? input.name,
-      is_primary: true,
-      width: primary.width ?? null,
-      height: primary.height ?? null,
-      created_at: now,
-    });
+    imageRows.push(
+      buildImageRow(
+        primary,
+        true,
+        `local/${itemId}/primary`,
+        input.imageAlt ?? input.name
+      )
+    );
   }
   if (tag) {
-    imageRows.push({
-      user_id: userId,
-      item_id: itemId,
-      storage_path: tag.storagePath ?? `local/${itemId}/tag`,
-      url: tag.url,
-      alt: tag.alt ?? `Care label photo for ${input.name}`,
-      is_primary: false,
-      width: tag.width ?? null,
-      height: tag.height ?? null,
-      created_at: now,
-    });
+    imageRows.push(
+      buildImageRow(
+        tag,
+        false,
+        `local/${itemId}/tag`,
+        `Care label photo for ${input.name}`
+      )
+    );
   }
 
   const measurementRow: Record<string, unknown> | null = garmentMeasurement
@@ -214,15 +311,18 @@ export async function POST(request: Request) {
     : null;
 
   // Deterministic multi-step write with compensation: a failed child insert
-  // deletes the newly created item (cascading to any rows already written) so
-  // the UI never reports a partially saved piece as a success.
+  // deletes the newly created item (cascading to any rows already written) and
+  // removes any Storage objects uploaded for this save, so the UI never reports
+  // a partially saved piece as a success.
   async function rollbackCreate(): Promise<boolean> {
     const { error: rollbackError } = await supabase
       .from("wardrobe_items")
       .delete()
       .eq("id", itemId)
       .eq("user_id", userId);
-    return !rollbackError;
+    if (rollbackError) return false;
+    await removeUnreferencedClosetStoragePaths(supabase, userId, uploadedPaths);
+    return true;
   }
 
   const { data: insertedItem, error: itemError } = await supabase
@@ -232,8 +332,12 @@ export async function POST(request: Request) {
     .single();
 
   if (itemError || !insertedItem) {
+    await removeUnreferencedClosetStoragePaths(supabase, userId, uploadedPaths);
     return json(
-      { error: `Could not save item: ${itemError?.message ?? "unknown error"}` },
+      {
+        error: `Could not save item: ${itemError?.message ?? "unknown error"}`,
+        rolledBack: true,
+      },
       500
     );
   }
@@ -280,14 +384,13 @@ export async function POST(request: Request) {
     insertedMeasurements = measurements ?? [];
   }
 
-  return json(
+  const [signedItem] = await withSignedClosetRows(supabase, [
     {
-      item: {
-        ...insertedItem,
-        item_images: insertedImages,
-        garment_measurements: insertedMeasurements,
-      },
+      ...(insertedItem as Record<string, unknown>),
+      item_images: insertedImages,
+      garment_measurements: insertedMeasurements,
     },
-    201
-  );
+  ]);
+
+  return json({ item: signedItem }, 201);
 }

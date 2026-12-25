@@ -7,7 +7,7 @@ import { Bookmark, ExternalLink, Sparkles } from "lucide-react";
 import { useMockDatabase, useMockStoreHydrated } from "@/data/hooks";
 import { updateMockDatabase } from "@/data/mock-store";
 import { createId } from "@/lib/id";
-import { isInlineImageSrc, cn } from "@/lib/utils";
+import { shouldBypassImageOptimization, cn } from "@/lib/utils";
 import { MOCK_USER_ID, type SavedInspiration } from "@/types/domain";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -153,7 +153,7 @@ export function DiscoverView() {
                         src={entry.imageUrl}
                         alt={entry.imageAlt}
                         fill
-                        unoptimized={isInlineImageSrc(entry.imageUrl)}
+                        unoptimized={shouldBypassImageOptimization(entry.imageUrl)}
                         sizes="(max-width: 768px) 100vw, 50vw"
                         className="object-cover"
                       />

@@ -150,8 +150,10 @@ export interface WardrobeItem {
   styleTags: string[];
   formality: Formality;
   status: ItemStatus;
-  /** Public mock image path. In Phase 2+ this becomes a signed storage URL. */
+  /** Signed URL (or legacy public sample path). */
   imageUrl: string;
+  /** Signed URL of the small WebP thumbnail when a private original exists. */
+  thumbnailUrl?: string;
   imageAlt: string;
   favorite: boolean;
   wearCount: number;
@@ -169,8 +171,16 @@ export interface ItemImage {
   id: string;
   userId: string;
   itemId: string;
+  /** Owner-scoped private path inside `closet-images` (or legacy local path). */
   storagePath: string;
+  /** Short-lived signed URL for private originals; legacy URL/path otherwise. */
   url: string;
+  /** Owner-scoped private thumbnail path (max edge 480px WebP). */
+  thumbnailPath: string | null;
+  /** Short-lived signed URL for the thumbnail, when one exists. */
+  thumbnailUrl: string | null;
+  thumbnailWidth: number | null;
+  thumbnailHeight: number | null;
   alt: string;
   isPrimary: boolean;
   width: number | null;
