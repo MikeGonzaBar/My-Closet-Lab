@@ -6,7 +6,7 @@ Wardrobe items, primary/tag photos, profile preferences, and body measurements a
 
 ## Requirements
 
-- Node.js 20.9+ (developed on Node 26)
+- Node.js 20.9+ for the app (`pnpm test:unit` uses Node's native TypeScript stripping and requires Node 22.18+; developed on Node 26.15.1)
 - `pnpm` 11.19 via Corepack (`corepack enable` then `corepack prepare pnpm@11.19.0 --activate`)
 - Optional: Supabase CLI (`pnpm exec supabase --version`; dependencies are installed with the project)
 - Optional for browser E2E: Microsoft Edge or Google Chrome. Set `BROWSER_PATH` if it is not in a standard install location.
@@ -31,6 +31,9 @@ Wardrobe items, primary/tag photos, profile preferences, and body measurements a
 | `NEXT_PUBLIC_SUPABASE_URL` | Yes | Hosted project URL or local API URL (`http://127.0.0.1:54321`) |
 | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Yes | Hosted publishable/anon key or local `anon` key from `supabase status` |
 | `SUPABASE_SECRET_KEY` | Yes | Hosted secret/service-role key or local `service_role` key. Server-only: used solely by account deletion to remove the Auth user after owned rows/media are cleared. |
+| `AI_PROVIDER` | No | `mock` (default) or `openai`. Unknown values and missing keys fall back to the deterministic mock provider. |
+| `AI_MODEL`, `AI_API_KEY`, `OPENAI_API_KEY` | No | Server-only OpenAI model/key (`AI_API_KEY` preferred, `OPENAI_API_KEY` fallback; model defaults to `gpt-4o-mini`). |
+| `AI_TIMEOUT_MS`, `AI_MAX_RETRIES`, `AI_RETRY_BASE_DELAY_MS` | No | Per-attempt timeout (default `20000`, bounded 1000–120000), retries after the initial attempt (default `2`, bounded 0–5), and exponential-backoff base delay (default `250`, bounded 0–5000). |
 | `NEXT_PUBLIC_APP_NAME`, `APP_ENV` | Optional | Display name and environment label |
 
 Restart the dev server after changing environment variables.
@@ -77,8 +80,19 @@ Open `http://localhost:3000`. New signups receive profile/preferences rows throu
 | `pnpm lint` | Run ESLint |
 | `pnpm exec tsc --noEmit` | Type-check |
 | `pnpm build` / `pnpm start` | Production build / serve |
+| `pnpm test:unit` | AI configuration, provider selection/fallback, timeout/retry unit tests (no server or keys needed) |
 | `pnpm test` | Live integration API/Storage/RLS matrix (see below) |
 | `pnpm test:e2e` | Headless browser smoke flow for `/profile` (see below) |
+
+### AI provider configuration (`pnpm test:unit`)
+
+AI calls are optional and server-only. `getAIProvider()` selects `openai` only when `AI_PROVIDER=openai` and a non-empty `AI_API_KEY` (or `OPENAI_API_KEY`) is configured; otherwise it returns the deterministic mock provider. Requests retry timeouts, network failures, `408`, `429`, and `5xx` responses with bounded exponential backoff, and never retry auth/validation `4xx` or malformed responses. Error messages never contain API keys or prompts.
+
+`tests/unit/ai-provider.test.mts` runs with Node's built-in test runner and native TypeScript stripping (Node 22.18+); it needs no server, Supabase project, or AI key:
+
+```bash
+pnpm test:unit
+```
 
 ### Integration tests (`pnpm test`)
 
@@ -124,4 +138,5 @@ pnpm exec supabase db reset          # local only
 
 - Private garment/tag uploads are validated and re-encoded to WebP with EXIF/GPS stripped, stored under `<user-id>/<item-id>/<kind>/`, and only returned as short-lived signed URLs.
 - Server API routes use the user-scoped Supabase client for all data access and RLS; the server-only admin client is created only inside `/api/account/delete` after owned data and media are removed.
+- AI provider configuration and keys are read only through `server-only` modules; the client bundle contains no AI/Supabase server env names or secret values.
 - Validation errors are returned as JSON and surfaced in the UI; account deletion requires typing `DELETE` and never reports partial success.
