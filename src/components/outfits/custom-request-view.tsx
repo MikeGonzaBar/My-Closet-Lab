@@ -1,8 +1,8 @@
 "use client";
 
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { useState } from "react";
 import { ArrowLeft, SlidersHorizontal, Sparkles, X } from "lucide-react";
 import { useMockDatabase, useMockStoreHydrated } from "@/data/hooks";
 import { outfitsRepository } from "@/features/outfits/repository";
@@ -31,10 +31,16 @@ export function CustomRequestView() {
   const [extracted, setExtracted] = useState<ExtractedRequest>(() =>
     parseOutfitRequest(DEFAULT_REQUEST_PROMPT, db.wardrobeItems)
   );
+  const [aiError, setAiError] = useState<{ message: string; retryable: boolean } | null>(
+    null
+  );
+  const interpretJobRef = useRef(0);
+  const interpretDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const interpretPrompt = (nextPrompt: string) => {
     setPrompt(nextPrompt);
     setExtracted(parseOutfitRequest(nextPrompt, db.wardrobeItems));
+    void interpretWithAI(nextPrompt);
   };
 
   const removeChip = (chip: PreferenceChip) => {
@@ -49,6 +55,90 @@ export function CustomRequestView() {
     );
     if (batchId) router.push(`/outfits?batch=${encodeURIComponent(batchId)}`);
   };
+
+  useEffect(() => {
+    return () => {
+      if (interpretDebounceRef.current !== null) {
+        clearTimeout(interpretDebounceRef.current);
+      }
+    };
+  }, []);
+
+  const interpretWithAI = (nextPrompt: string) => {
+    if (interpretDebounceRef.current !== null) {
+      clearTimeout(interpretDebounceRef.current);
+    }
+    interpretDebounceRef.current = setTimeout(() => {
+      interpretDebounceRef.current = null;
+      void requestInterpretation(nextPrompt);
+    }, 300);
+  };
+
+  async function requestInterpretation(nextPrompt: string) {
+    const jobId = ++interpretJobRef.current;
+    setAiError(null);
+    try {
+      const response = await fetch("/api/outfits/analyze", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt: nextPrompt,
+          itemIds: db.wardrobeItems.map((item) => item.id),
+        }),
+      });
+      if (jobId !== interpretJobRef.current) return;
+      if (response.status === 401) {
+        // No session (UI-first mode): keep the deterministic local extraction.
+        return;
+      }
+      const data = (await response.json().catch(() => null)) as
+        | {
+            request?: unknown;
+            error?: string;
+            aiFailure?: { state?: string; retryable?: boolean };
+            provider?: string;
+          }
+        | null;
+      if (!response.ok || !data?.request) {
+        setAiError({
+          message: data?.error ?? "The AI provider is unavailable right now.",
+          retryable: Boolean(data?.aiFailure?.retryable),
+        });
+        return;
+      }
+      setExtracted((current) =>
+        mergeAiRequest(
+          current,
+          data.request as ExtractedRequest
+        )
+      );
+    } catch (error) {
+      if (jobId !== interpretJobRef.current) return;
+      setAiError({
+        message:
+          error instanceof Error
+            ? error.message
+            : "The AI provider is unavailable right now.",
+        retryable: false,
+      });
+    }
+  }
+
+  function mergeAiRequest(
+    current: ExtractedRequest,
+    ai: ExtractedRequest
+  ): ExtractedRequest {
+    return {
+      ...current,
+      occasion: ai.occasion,
+      dressCode: ai.dressCode,
+      weatherContext: ai.weatherContext,
+      styles: ai.styles,
+      colors: ai.colors,
+      excludeTerms: ai.excludeTerms,
+      featureItemIds: ai.featureItemIds,
+    };
+  }
 
   if (!hydrated) {
     return (

@@ -642,21 +642,61 @@ function ItemFormEditor({
 
   function handleRescan() {
     if (!photoUrl || isBusy) return;
+    void analyzeWithAI();
+  }
+
+  async function analyzeWithAI() {
+    if (!photoUrl || isBusy) return;
+    const jobId = ++analyzeJobRef.current;
     setIsScanning(true);
+    setAiError(null);
     setAiState({ status: "scanning", confidence: null });
-    if (scanTimerRef.current !== null) {
-      clearTimeout(scanTimerRef.current);
+
+    try {
+      const response = await fetch("/api/closet/analyze", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          garmentImageUrl: photoUrl,
+          ...(tagPhotoUrl ? { tagImageUrl: tagPhotoUrl } : undefined),
+          textContext: draft.category,
+        }),
+      });
+      if (jobId !== analyzeJobRef.current) return;
+
+      const data = (await response.json().catch(() => null)) as
+        | {
+            suggestion?: unknown;
+            error?: string;
+            aiFailure?: { state?: string; retryable?: boolean };
+            provider?: string;
+          }
+        | null;
+
+      if (!response.ok || !data?.suggestion) {
+        const failure = data?.aiFailure ?? { state: "unavailable", retryable: false };
+        setAiError({
+          message: data?.error ?? "The AI provider is unavailable right now.",
+          retryable: Boolean(failure.retryable),
+        });
+        setAiState({ status: "idle", confidence: null });
+        return;
+      }
+
+      applySuggestion(data.suggestion as GarmentAnalysisSuggestion, "applied");
+    } catch (error) {
+      if (jobId !== analyzeJobRef.current) return;
+      setAiError({
+        message:
+          error instanceof Error
+            ? error.message
+            : "We couldn't analyze the photo right now.",
+        retryable: false,
+      });
+      setAiState({ status: "idle", confidence: null });
+    } finally {
+      if (jobId === analyzeJobRef.current) setIsScanning(false);
     }
-    scanTimerRef.current = setTimeout(() => {
-      scanTimerRef.current = null;
-      const suggestion = getSuggestionForCategory(
-        draft.category,
-        scanIndexRef.current
-      );
-      scanIndexRef.current += 1;
-      applySuggestion(suggestion, "refreshed");
-      setIsScanning(false);
-    }, 650);
   }
 
   function toggleSeason(season: Season) {

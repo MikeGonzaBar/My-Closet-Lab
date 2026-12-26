@@ -1,0 +1,10 @@
+$ node --test tests/integration/live-api.test.mjs
+ÔûÂ Phase 3D live account, closet, Storage, export, and deletion API
+  Ô£ö test server is reachable (56.0566ms)
+  Ô£ö anonymous requests are rejected with 401 (51.8458ms)
+  Ô£ö profile GET/PATCH validates and isolates users (3442.6214ms)
+  Ô£ö preferences GET/PATCH validates and isolates users (2976.2279ms)
+  Ô£ö measurements append history, validate, and isolate owners (5607.3748ms)
+  Ô£ö private uploads validate, strip metadata, and isolate Storage (5253.0772ms)
+  Ô£ö closet create validates private paths, persists signed reads, and isolates users (5509.1816ms)
+  Ô£ö closet edit replaces media, removes tags, rolls back, and archives/restores (7864.4269ms)
