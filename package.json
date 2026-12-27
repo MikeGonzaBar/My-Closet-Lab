@@ -8,7 +8,7 @@
     "start": "next start",
     "lint": "eslint",
     "test": "node --test tests/integration/live-api.test.mjs",
-    "test:unit": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./tests/helpers/ts-loader.mjs --test tests/unit/ai-provider.test.mts tests/unit/ai-outputs.test.mts",
+    "test:unit": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./tests/helpers/ts-loader.mjs --test tests/unit/ai-provider.test.mts tests/unit/ai-outputs.test.mts tests/unit/recommendations.test.mts",
     "test:e2e": "node --test tests/e2e/browser-smoke.test.mjs"
   },
   "dependencies": {

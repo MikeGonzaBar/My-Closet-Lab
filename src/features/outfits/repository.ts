@@ -1,6 +1,5 @@
 import { updateMockDatabase } from "@/data/mock-store";
-import { createBatchRecords } from "@/data/outfit-templates";
-import { createCustomBatchRecords } from "@/features/outfits/custom-batch";
+import { createEngineBatchRecords } from "@/features/outfits/engine-batch";
 import { ROLE_LABELS, ROLE_TO_CATEGORIES } from "@/lib/catalog";
 import { isToday, localDateKey } from "@/lib/dates";
 import { createId } from "@/lib/id";
@@ -26,8 +25,9 @@ interface AppendBatchOptions {
 }
 
 /**
- * Creates a new batch from the mock templates, appends it to the database,
- * and records `generated` item events. Batch ids stay unique per day/source.
+ * Runs the recommendation engine to create a new batch, appends it to the
+ * database, and records `generated` item events. Batch ids stay unique per
+ * day/source; each extra batch of the day rotates past the previous top picks.
  */
 function appendBatch(
   db: MockDatabase,
@@ -40,12 +40,13 @@ function appendBatch(
     (batch) => batch.source === options.source && batch.localDate === localDate
   ).length;
   const batchId = `batch-${options.source}-${localDate}-${existingToday + 1}`;
-  const records = createBatchRecords({
+  const records = createEngineBatchRecords({
+    db,
     batchId,
     localDate,
     source: options.source,
     now: nowIso,
-    rotation: options.rotation ?? existingToday,
+    offset: options.rotation ?? existingToday,
     prompt: options.prompt ?? null,
     constraints: options.constraints ?? null,
   });
@@ -82,8 +83,8 @@ export const outfitsRepository = {
   },
 
   /**
-   * UI-first rotation preview: appends a fresh daily batch rotated by one
-   * template so "Generate another batch" visibly changes the line-up.
+   * Appends a fresh daily batch rotated past the prior top picks so
+   * "Generate another batch" visibly changes the line-up.
    */
   regenerateDailyBatch(): string | null {
     let batchId: string | null = null;
@@ -111,13 +112,14 @@ export const outfitsRepository = {
           batch.source === "custom" && batch.localDate === localDate
       ).length;
       const nextBatchId = `batch-custom-${localDate}-${existingToday + 1}`;
-      const records = createCustomBatchRecords({
+      const records = createEngineBatchRecords({
+        db,
         batchId: nextBatchId,
         localDate,
         now: nowIso,
+        source: "custom",
         prompt,
         constraints,
-        items: db.wardrobeItems,
       });
       const request: OccasionRequest = {
         id: createId("request"),
