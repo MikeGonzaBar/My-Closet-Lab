@@ -19,6 +19,7 @@ import {
   type ExtractedRequest,
   type PreferenceChip,
 } from "@/features/outfits/request-constraints";
+import type { StylingRequestInterpretation } from "@/lib/ai/types";
 import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
@@ -101,7 +102,10 @@ export function CustomRequestView() {
         | null;
       if (!response.ok || !data?.request) {
         setAiError({
-          message: data?.error ?? "The AI provider is unavailable right now.",
+          message:
+            typeof data?.error === "string"
+              ? data.error
+              : "The AI provider is unavailable right now.",
           retryable: Boolean(data?.aiFailure?.retryable),
         });
         return;
@@ -109,7 +113,7 @@ export function CustomRequestView() {
       setExtracted((current) =>
         mergeAiRequest(
           current,
-          data.request as ExtractedRequest
+          data.request as StylingRequestInterpretation
         )
       );
     } catch (error) {
@@ -126,17 +130,23 @@ export function CustomRequestView() {
 
   function mergeAiRequest(
     current: ExtractedRequest,
-    ai: ExtractedRequest
+    ai: StylingRequestInterpretation
   ): ExtractedRequest {
     return {
       ...current,
-      occasion: ai.occasion,
-      dressCode: ai.dressCode,
-      weatherContext: ai.weatherContext,
-      styles: ai.styles,
-      colors: ai.colors,
-      excludeTerms: ai.excludeTerms,
-      featureItemIds: ai.featureItemIds,
+      occasion: ai.occasion?.trim() ? ai.occasion : current.occasion,
+      dressCode: ai.dressCode?.trim() ? ai.dressCode : current.dressCode,
+      weatherContext: ai.weatherContext?.trim()
+        ? ai.weatherContext
+        : current.weatherContext,
+      styles: ai.styles.length > 0 ? ai.styles : current.styles,
+      colors: ai.colors.length > 0 ? ai.colors : current.colors,
+      excludeTerms:
+        ai.excludeTerms.length > 0 ? ai.excludeTerms : current.excludeTerms,
+      featureItemIds:
+        ai.featureItemIds.length > 0
+          ? ai.featureItemIds
+          : current.featureItemIds,
     };
   }
 
@@ -178,6 +188,24 @@ export function CustomRequestView() {
           looks only from pieces ready to wear.
         </p>
       </header>
+
+      {aiError ? (
+        <div
+          role="alert"
+          className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-[12px] border border-error/40 bg-error-container px-4 py-3 text-body-md text-on-error-container"
+        >
+          <p>{aiError.message}</p>
+          {aiError.retryable ? (
+            <button
+              type="button"
+              onClick={() => requestInterpretation(prompt)}
+              className="cursor-pointer rounded-[4px] font-semibold text-primary underline underline-offset-2 hover:text-primary-container focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+            >
+              Try again
+            </button>
+          ) : null}
+        </div>
+      ) : null}
 
       <div className="grid gap-5 lg:grid-cols-[minmax(0,1.15fr)_minmax(320px,.85fr)]">
         <section className="rounded-[16px] border border-outline-variant bg-surface-container-lowest p-5 sm:p-6">

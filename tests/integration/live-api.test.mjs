@@ -437,6 +437,8 @@ test("Phase 3D live account, closet, Storage, export, and deletion API", async (
         ["POST", "/api/closet", baseItemPayload()],
         ["GET", `/api/closet/${randomUUID()}`],
         ["DELETE", `/api/closet/${randomUUID()}`],
+        ["POST", "/api/closet/analyze", { textContext: "Anon coat" }],
+        ["POST", "/api/outfits/analyze", { prompt: "Anon dinner" }],
         ["GET", "/api/profile/export"],
         ["POST", "/api/account/delete", { confirmation: "DELETE" }],
       ];
@@ -1142,6 +1144,103 @@ test("Phase 3D live account, closet, Storage, export, and deletion API", async (
       });
       expectStatus(createB, 201, "create valid item B");
       equal(createB.data.item.id, itemB);
+    });
+
+    await t.test("AI analyze endpoints are auth-gated, validated, and advisory", async () => {
+      for (const [label, json] of [
+        ["empty body", {}],
+        ["blank description", { textContext: "   " }],
+        ["tag-only without garment", { tagImageUrl: "https://example.com/tag.jpg" }],
+      ]) {
+        const response = await api("/api/closet/analyze", {
+          method: "POST",
+          cookie: userA.cookie,
+          json,
+        });
+        expectStatus(response, 422, `closet analyze rejects ${label}`);
+      }
+
+      for (const [label, json] of [
+        ["empty prompt", { prompt: "   " }],
+        ["non-string prompt", { prompt: 42 }],
+        [
+          "oversized item list",
+          {
+            prompt: "Dinner",
+            itemIds: Array.from({ length: 201 }, () => randomUUID()),
+          },
+        ],
+      ]) {
+        const response = await api("/api/outfits/analyze", {
+          method: "POST",
+          cookie: userA.cookie,
+          json,
+        });
+        expectStatus(response, 422, `outfits analyze rejects ${label}`);
+      }
+
+      const before = await api("/api/closet", { cookie: userA.cookie });
+      expectStatus(before, 200, "closet list before analyze");
+
+      const garment = await api("/api/closet/analyze", {
+        method: "POST",
+        cookie: userA.cookie,
+        json: {
+          garmentImageUrl: "https://example.com/coat.jpg",
+          textContext: "Charcoal wool overcoat",
+        },
+      });
+      expectStatus(garment, 200, "garment analyze accepts valid input");
+      ok(
+        garment.data && typeof garment.data.suggestion === "object",
+        "garment analyze returns a suggestion"
+      );
+      equal(
+        garment.data.suggestion.requiresReview,
+        true,
+        "garment suggestion requires review"
+      );
+      ok(
+        typeof garment.data.provider === "string",
+        "garment analyze reports provider"
+      );
+      equal(
+        JSON.stringify(garment.data).includes("data:image"),
+        false,
+        "garment analyze echoes no inline media"
+      );
+
+      const request = await api("/api/outfits/analyze", {
+        method: "POST",
+        cookie: userA.cookie,
+        json: { prompt: "Minimalist dinner, no denim", itemIds: [itemA] },
+      });
+      expectStatus(request, 200, "outfit request analyze accepts valid input");
+      ok(
+        request.data && typeof request.data.request === "object",
+        "outfit analyze returns editable constraints"
+      );
+      equal(
+        request.data.request.requiresReview,
+        true,
+        "outfit request requires review"
+      );
+      ok(
+        Array.isArray(request.data.request.styles),
+        "outfit request includes styles list"
+      );
+      ok(
+        typeof request.data.provider === "string",
+        "outfit analyze reports provider"
+      );
+
+      const after = await api("/api/closet", { cookie: userA.cookie });
+      expectStatus(after, 200, "closet list after analyze");
+      equal(
+        after.data.items.length,
+        before.data.items.length,
+        "analyze endpoints do not persist wardrobe changes"
+      );
     });
 
     await t.test("closet edit replaces media, removes tags, rolls back, and archives/restores", async () => {

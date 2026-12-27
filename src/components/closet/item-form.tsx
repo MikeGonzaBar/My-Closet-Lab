@@ -30,10 +30,10 @@ import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import {
-  getSuggestionForCategory,
   SAMPLE_PHOTO_SUGGESTION,
   type ItemSuggestion,
 } from "@/features/closet/item-suggestions";
+import type { GarmentAnalysisSuggestion } from "@/lib/ai/types";
 import {
   mapClosetItemDetail,
   type ClosetItemDetail,
@@ -63,6 +63,7 @@ import { convertLength } from "@/lib/units";
 import { cn, shouldBypassImageOptimization } from "@/lib/utils";
 import {
   FORMALITIES,
+  ITEM_CATEGORIES,
   ITEM_STATUSES,
   SEASONS,
   UNITS,
@@ -350,12 +351,11 @@ function ItemFormEditor({
   const router = useRouter();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const tagFileInputRef = useRef<HTMLInputElement>(null);
-  const scanTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const objectUrlRef = useRef<string | null>(null);
   const tagObjectUrlRef = useRef<string | null>(null);
   const photoJobRef = useRef(0);
   const tagPhotoJobRef = useRef(0);
-  const scanIndexRef = useRef(0);
+  const analyzeJobRef = useRef(0);
   const itemIdRef = useRef<string | null>(item?.id ?? null);
   const formId = "closet-item-form";
   const initialDetailsOpen = Boolean(
@@ -403,6 +403,9 @@ function ItemFormEditor({
     status: "idle",
     confidence: null,
   });
+  const [aiError, setAiError] = useState<{ message: string; retryable: boolean } | null>(
+    null
+  );
 
   const itemId = item?.id ?? null;
   const backHref = itemId ? `/closet?item=${itemId}` : "/closet";
@@ -416,9 +419,6 @@ function ItemFormEditor({
 
   useEffect(() => {
     return () => {
-      if (scanTimerRef.current !== null) {
-        clearTimeout(scanTimerRef.current);
-      }
       if (objectUrlRef.current) {
         URL.revokeObjectURL(objectUrlRef.current);
       }
@@ -474,20 +474,52 @@ function ItemFormEditor({
     setAiState({ status, confidence: suggestion.confidence });
   }
 
+  /**
+   * Applies a partial AI garment suggestion without discarding fields the
+   * provider did not return. All values stay editable and require review.
+   */
+  function applyAnalysisSuggestion(suggestion: GarmentAnalysisSuggestion) {
+    setDraft((previous) => {
+      const next = { ...previous };
+      if (suggestion.name) next.name = suggestion.name;
+      if (suggestion.subcategory) next.subcategory = suggestion.subcategory;
+      if (suggestion.color) next.color = suggestion.color;
+      if (suggestion.brand) next.brand = suggestion.brand;
+      if (suggestion.size) next.size = suggestion.size;
+      if (suggestion.fabric) next.fabric = suggestion.fabric;
+      if (
+        suggestion.category &&
+        ITEM_CATEGORIES.includes(suggestion.category as ItemCategory)
+      ) {
+        next.category = suggestion.category as ItemCategory;
+      }
+      return next;
+    });
+    setErrors({});
+    setAiState({
+      status: "applied",
+      confidence:
+        suggestion.confidence !== undefined
+          ? Math.round(suggestion.confidence * 100)
+          : null,
+    });
+  }
+
   function handleUseSamplePhoto() {
     const sampleUrl = SAMPLE_PHOTO_SUGGESTION.sampleImage;
     if (!sampleUrl) return;
     photoJobRef.current += 1;
+    analyzeJobRef.current += 1;
     setIsProcessingPhoto(false);
+    setIsScanning(false);
     revokePreviewObjectUrl();
     setPhotoUrl(sampleUrl);
     setPhotoFile(null);
     setPhotoStored(null);
     setPhotoMeta({ width: 896, height: 1200 });
     setPhotoAlt(SAMPLE_PHOTO_SUGGESTION.imageAlt);
+    setAiError(null);
     applySuggestion(SAMPLE_PHOTO_SUGGESTION, "applied");
-    // The next Re-scan should surface the next preset rather than repeating.
-    scanIndexRef.current += 1;
   }
 
   async function handlePhotoFile(file: File) {
@@ -499,6 +531,7 @@ function ItemFormEditor({
     }
 
     const jobId = ++photoJobRef.current;
+    analyzeJobRef.current += 1;
     const previous = {
       url: photoUrl,
       alt: photoAlt,
@@ -525,12 +558,9 @@ function ItemFormEditor({
         URL.revokeObjectURL(previousObjectUrl);
       }
       setPhotoMeta(dimensions);
-      const suggestion = getSuggestionForCategory(
-        draft.category,
-        scanIndexRef.current
-      );
-      scanIndexRef.current += 1;
-      applySuggestion(suggestion, "applied");
+      // Analyze after the preview is ready; the AI call manages its own
+      // scanning state and never blocks photo validation.
+      void analyzeWithAI(previewUrl);
     } catch (error) {
       if (jobId !== photoJobRef.current) return;
       URL.revokeObjectURL(previewUrl);
@@ -642,11 +672,11 @@ function ItemFormEditor({
 
   function handleRescan() {
     if (!photoUrl || isBusy) return;
-    void analyzeWithAI();
+    void analyzeWithAI(photoUrl);
   }
 
-  async function analyzeWithAI() {
-    if (!photoUrl || isBusy) return;
+  async function analyzeWithAI(imageUrl: string = photoUrl) {
+    if (!imageUrl) return;
     const jobId = ++analyzeJobRef.current;
     setIsScanning(true);
     setAiError(null);
@@ -657,9 +687,9 @@ function ItemFormEditor({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          garmentImageUrl: photoUrl,
+          garmentImageUrl: imageUrl,
           ...(tagPhotoUrl ? { tagImageUrl: tagPhotoUrl } : undefined),
-          textContext: draft.category,
+          ...(draft.name.trim() ? { textContext: draft.name.trim() } : {}),
         }),
       });
       if (jobId !== analyzeJobRef.current) return;
@@ -667,23 +697,29 @@ function ItemFormEditor({
       const data = (await response.json().catch(() => null)) as
         | {
             suggestion?: unknown;
-            error?: string;
+            error?: unknown;
             aiFailure?: { state?: string; retryable?: boolean };
             provider?: string;
           }
         | null;
 
       if (!response.ok || !data?.suggestion) {
-        const failure = data?.aiFailure ?? { state: "unavailable", retryable: false };
+        const failure = data?.aiFailure ?? {
+          state: "unavailable",
+          retryable: false,
+        };
         setAiError({
-          message: data?.error ?? "The AI provider is unavailable right now.",
+          message:
+            typeof data?.error === "string"
+              ? data.error
+              : "The AI provider is unavailable right now.",
           retryable: Boolean(failure.retryable),
         });
         setAiState({ status: "idle", confidence: null });
         return;
       }
 
-      applySuggestion(data.suggestion as GarmentAnalysisSuggestion, "applied");
+      applyAnalysisSuggestion(data.suggestion as GarmentAnalysisSuggestion);
     } catch (error) {
       if (jobId !== analyzeJobRef.current) return;
       setAiError({
@@ -1060,15 +1096,15 @@ function ItemFormEditor({
   } else if (aiState.status === "applied") {
     aiTitle = "AI suggestions applied";
     aiDescription =
-      "Category, color, fabric, and fit were prefilled by a simulated scan. Every field stays editable below.";
+      "Suggested details were prefilled from your photo. Review and edit every field below before saving.";
   } else if (aiState.status === "refreshed") {
     aiTitle = "AI suggestions refreshed";
     aiDescription =
-      "Fresh demo prefill values are in place. Adjust any field before saving.";
+      "Fresh prefill values are in place. Adjust any field before saving.";
   } else if (item) {
     aiTitle = "Saved details loaded";
     aiDescription =
-      "Edit any field, replace the photo, or re-scan to refresh the simulated AI suggestions.";
+      "Edit any field, replace the photo, or re-scan to refresh AI suggestions.";
   }
 
   return (
@@ -1408,7 +1444,7 @@ function ItemFormEditor({
                 {aiState.confidence !== null &&
                 aiState.status !== "scanning" ? (
                   <span className="rounded-full border border-outline-variant bg-surface-container-lowest px-2 py-0.5 font-mono text-[11px] leading-4 text-on-surface-variant">
-                    Demo scan · {aiState.confidence}% confidence
+                    AI scan · {aiState.confidence}% confidence
                   </span>
                 ) : null}
               </div>
@@ -1417,6 +1453,25 @@ function ItemFormEditor({
               </p>
             </div>
           </section>
+
+          {aiError ? (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-[12px] border border-error/40 bg-error-container px-4 py-3 text-body-md text-on-error-container"
+            >
+              <p>{aiError.message}</p>
+              {aiError.retryable && photoUrl ? (
+                <button
+                  type="button"
+                  onClick={() => void analyzeWithAI(photoUrl)}
+                  disabled={isScanning}
+                  className="cursor-pointer rounded-[4px] font-semibold text-primary underline underline-offset-2 hover:text-primary-container focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  Try again
+                </button>
+              ) : null}
+            </div>
+          ) : null}
 
           {item ? (
             <div className="flex items-center justify-between gap-3 rounded-[12px] border border-outline-variant bg-surface-container-low px-4 py-3">

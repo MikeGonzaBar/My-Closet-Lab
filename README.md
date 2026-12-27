@@ -96,9 +96,20 @@ Every provider response is normalized before it reaches callers (`src/lib/ai/nor
 pnpm test:unit
 ```
 
+### AI analysis endpoints
+
+Both routes require an authenticated Supabase session, validate their JSON body with Zod (`422` on invalid input), normalize provider output with `requiresReview: true`, and perform no database writes:
+
+| Endpoint | Request body | Success response |
+| :--- | :--- | :--- |
+| `POST /api/closet/analyze` | `{ garmentImageUrl?, tagImageUrl?, textContext? }` (at least one of `garmentImageUrl` or `textContext`) | `{ suggestion, provider }` — partial garment fields to prefill the editable item form |
+| `POST /api/outfits/analyze` | `{ prompt, itemIds? }` | `{ request, provider, requiresReview }` — editable occasion/style/color constraints for the custom request view |
+
+Provider failures return `{ error, aiFailure: { state, retryable }, provider }` with fixed user-safe messages (`state` is `malformed`, `timed_out`, or `unavailable`). The UI shows the message and offers retry only when `retryable` is true; manual entry always remains available and AI output is never auto-saved.
+
 ### Integration tests (`pnpm test`)
 
-`tests/integration/live-api.test.mjs` uses Node's built-in test runner against a running server and Supabase project. It creates temporary Auth users, exercises profile/preferences/measurements CRUD, private upload validation/cleanup, closet create/edit/archive/restore, cross-user and anonymous denial, Storage signed access, account export contents, and confirmed account deletion (Storage objects + owned rows + Auth user). Test users and their data are removed in `finally`.
+`tests/integration/live-api.test.mjs` uses Node's built-in test runner against a running server and Supabase project. It creates temporary Auth users, exercises profile/preferences/measurements CRUD, private upload validation/cleanup, closet create/edit/archive/restore, AI analyze endpoint auth/validation/advisory behavior, cross-user and anonymous denial, Storage signed access, account export contents, and confirmed account deletion (Storage objects + owned rows + Auth user). Test users and their data are removed in `finally`.
 
 1. Start the production build against the target environment:
 

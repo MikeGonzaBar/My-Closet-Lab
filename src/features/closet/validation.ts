@@ -1,163 +1,121 @@
 import { z } from "zod";
+import {
+  FORMALITIES,
+  ITEM_CATEGORIES,
+  ITEM_STATUSES,
+  SEASONS,
+  UNITS,
+} from "@/types/domain";
 
-/** Upserts the garment measurement record; `null` removes it. */
+const optionalText = (max: number) => z.string().trim().max(max).optional();
+
+export const closetImageInputSchema = z
+  .object({
+    /** Private Storage object path inside the `closet-images` bucket. */
+    storagePath: z.string().trim().min(1).max(400).optional(),
+    /** Private Storage path of the 480px WebP thumbnail. */
+    thumbnailPath: z.string().trim().min(1).max(400).optional(),
+    /** Legacy/public sample URL used by local prototype rows. */
+    url: z.string().trim().max(6_000_000).optional(),
+    alt: z.string().trim().max(300).optional(),
+    width: z.number().int().positive().max(20_000).nullable().optional(),
+    height: z.number().int().positive().max(20_000).nullable().optional(),
+    thumbnailWidth: z
+      .number()
+      .int()
+      .positive()
+      .max(20_000)
+      .nullable()
+      .optional(),
+    thumbnailHeight: z
+      .number()
+      .int()
+      .positive()
+      .max(20_000)
+      .nullable()
+      .optional(),
+  })
+  .refine((value) => Boolean(value.storagePath || value.url), {
+    message: "A storage path or image URL is required",
+  })
+  .refine((value) => !value.thumbnailPath || Boolean(value.storagePath), {
+    message: "A thumbnail path requires a storage path",
+    path: ["thumbnailPath"],
+  });
+
 export const garmentMeasurementInputSchema = z.object({
-  /** Chest in cm. */
-  chest: z.number().int().positive().optional(),
-  /** Waist in cm. */
-  waist: z.number().int().positive().optional(),
-  /** Length in cm. */
-  length: z.number().int().positive().optional(),
-  /** Inseam in cm. */
-  inseam: z.number().int().positive().optional(),
-  /** Sleeve length in cm. */
-  sleeve: z.number().int().positive().optional(),
-  /** Shoulder width in cm. */
-  shoulder: z.number().int().positive().optional(),
-  /** Notes about the measurement. */
-  notes: z.string().trim().max(500).optional(),
+  unit: z.enum(UNITS),
+  chest: z.number().positive().max(1_000).nullable().optional(),
+  waist: z.number().positive().max(1_000).nullable().optional(),
+  length: z.number().positive().max(1_000).nullable().optional(),
+  inseam: z.number().positive().max(1_000).nullable().optional(),
+  sleeve: z.number().positive().max(1_000).nullable().optional(),
+  shoulder: z.number().positive().max(1_000).nullable().optional(),
+  notes: z.string().trim().max(1_000).nullable().optional(),
 });
 
-/** Fields that control categorization and display of a wardrobe item. */
 const wardrobeItemFieldsSchema = z.object({
-  /** Free-form display name of the item. */
-  name: z.string().trim().max(200).optional(),
-  /** Controllled vocabulary. */
-  category: z.enum(["tops", "bottoms", "outerwear", "footwear", "one-piece", "accessories", "base-layers"] as const).optional(),
-  /** Optional subcategory (e.g. "Henley", "Cardigan"). */
-  subcategory: z.string().trim().max(100).optional(),
-  /** Color of the item. */
-  color: z.string().trim().max(100).optional(),
-  /** Brand of the item. */
-  brand: z.string().trim().max(200).optional(),
-  /** Numeric size. */
-  size: z.string().trim().max(50).optional(),
-  /** Fabric composition. */
-  fabric: z.string().trim().max(500).optional(),
-  /** Fit description. */
-  fit: z.string().trim().max(100).optional(),
-  /** Season(s) the item is worn. */
-  seasons: z.array(z.enum(["spring", "summer", "fall", "winter"] as const)).optional(),
-  /** Free-form style tags, comma-separated. */
-  styleTags: z.string().trim().max(500).optional(),
-  /** Formality level. */
-  formality: z.enum(["casual", "smart-casual", "business-casual", "formal"] as const).optional(),
-  /** Item status. */
-  status: z.enum(["available", "laundry", "repair", "packed", "archived"] as const).optional(),
-  /** Optional garment measurement record. */
+  name: z.string().trim().min(1, "Name is required").max(120),
+  category: z.enum(ITEM_CATEGORIES),
+  subcategory: optionalText(80),
+  color: optionalText(60),
+  brand: optionalText(80),
+  size: optionalText(40),
+  fit: optionalText(60),
+  fabric: optionalText(160),
+  seasons: z.array(z.enum(SEASONS)).max(SEASONS.length).optional(),
+  styleTags: z.array(z.string().trim().min(1).max(40)).max(20).optional(),
+  formality: z.enum(FORMALITIES).optional(),
+  status: z.enum(ITEM_STATUSES).optional(),
+  imageUrl: z.string().trim().max(6_000_000).optional(),
+  imageAlt: z.string().trim().max(300).optional(),
+  favorite: z.boolean().optional(),
+});
+
+const wardrobeItemRelationsSchema = z.object({
+  /** Upserts the piece's primary photo metadata and mirrors it onto the item. */
+  primaryImage: closetImageInputSchema.optional(),
+  /** Upserts the optional tag/care-label photo; `null` removes it. */
+  tagImage: closetImageInputSchema.nullable().optional(),
+  /** Upserts the garment measurement record; `null` removes it. */
   garmentMeasurement: garmentMeasurementInputSchema.nullable().optional(),
 });
 
-/** Optional client-generated UUID so uploads and the create share an id. */
 export const createWardrobeItemSchema = wardrobeItemFieldsSchema
   .extend({
     /** Optional client-generated UUID so uploads and the create share an id. */
     id: z.string().uuid().optional(),
   })
-  .extend({
-    /** Relations to other records. */
-    relations: z.object({
-      /** Item images. */
-      itemImages: z.array(
-        z.object({
-          /** Private Storage object path inside the `closet-images` bucket. */
-          storagePath: z.string().trim().min(1).max(400).optional(),
-          /** Private Storage path of the 480px WebP thumbnail. */
-          thumbnailPath: z.string().trim().min(1).max(400).optional(),
-          /** Legacy/public sample URL used by local prototype rows. */
-          url: z.string().trim().max(6_000_000).optional(),
-          /** Alt text for the image. */
-          alt: z.string().trim().max(300).optional(),
-          /** Width in pixels. */
-          width: z.number().int().positive().max(20_000).nullable().optional(),
-          /** Height in pixels. */
-          height: z.number().int().positive().max(20_000).nullable().optional(),
-          /** Thumbnail width in pixels. */
-          thumbnailWidth: z
-            .number()
-            .int()
-            .positive()
-            .max(20_000)
-            .nullable()
-            .optional(),
-          /** Thumbnail height in pixels. */
-          thumbnailHeight: z
-            .number()
-            .int()
-            .positive()
-            .max(20_000)
-            .nullable()
-            .optional(),
-        })
-      ),
-      /** Garment measurements. */
-      garmentMeasurements: z.array(garmentMeasurementInputSchema).optional(),
-    }),
-  })
+  .extend(wardrobeItemRelationsSchema.shape)
   .strict();
 
-/** Partial update schema for wardrobe items. */
 export const updateWardrobeItemSchema = wardrobeItemFieldsSchema
   .partial()
-  .extend({
-    /** Relations to other records (partial update). */
-    relations: z.object({
-      itemImages: z
-        .array(
-          z.object({
-            storagePath: z.string().trim().min(1).max(400).optional(),
-            thumbnailPath: z.string().trim().min(1).max(400).optional(),
-            url: z.string().trim().max(6_000_000).optional(),
-            alt: z.string().trim().max(300).optional(),
-            width: z.number().int().positive().max(20_000).nullable().optional(),
-            height: z.number().int().positive().max(20_000).nullable().optional(),
-            thumbnailWidth: z
-              .number()
-              .int()
-              .positive()
-              .max(20_000)
-              .nullable()
-              .optional(),
-            thumbnailHeight: z
-              .number()
-              .int()
-              .positive()
-              .max(20_000)
-              .nullable()
-              .optional(),
-          })
-        )
-        .optional(),
-      garmentMeasurements: z.array(garmentMeasurementInputSchema).optional(),
-    }),
-  })
+  .extend(wardrobeItemRelationsSchema.shape)
   .strict();
 
-/** Query parameters for listing closet items. */
 export const listClosetQuerySchema = z.object({
-  category: z.enum(["tops", "bottoms", "outerwear", "footwear", "one-piece", "accessories", "base-layers"] as const).optional(),
-  availability: z.enum(["all", "available", "laundry", "repair", "packed", "archived"] as const).optional(),
-  sort: z.enum(["recent", "most-worn", "least-worn"] as const).optional(),
+  category: z.enum(ITEM_CATEGORIES).optional(),
+  availability: z.enum(["all", ...ITEM_STATUSES]).optional(),
+  sort: z.enum(["recent", "most-worn", "least-worn"]).optional(),
   query: z.string().max(120).optional(),
 });
 
-/** At least one field required for garment analysis. */
+/** Payload for `POST /api/closet/analyze`; at least one field is required. */
 export const analyzeGarmentInputSchema = z
   .object({
-    garmentImageUrl: z.string().trim().url().max(2000).optional(),
-    tagImageUrl: z.string().trim().url().max(2000).optional(),
-    textContext: z.string().trim().min(1).max(1000).optional(),
+    garmentImageUrl: z.string().trim().min(1).max(2_000).optional(),
+    tagImageUrl: z.string().trim().min(1).max(2_000).optional(),
+    textContext: z.string().trim().min(1).max(1_000).optional(),
   })
-  .refine((data) => data.garmentImageUrl || data.textContext, {
+  .refine((value) => Boolean(value.garmentImageUrl || value.textContext), {
     message: "Provide a garment photo or a description for analysis.",
   });
 
-/** Types exported for consumers. */
 export type ClosetImageInput = z.infer<typeof closetImageInputSchema>;
 export type GarmentMeasurementInput = z.infer<
   typeof garmentMeasurementInputSchema
 >;
 export type CreateWardrobeItemInput = z.infer<typeof createWardrobeItemSchema>;
 export type UpdateWardrobeItemInput = z.infer<typeof updateWardrobeItemSchema>;
-export type ListClosetQueryInput = z.infer<typeof listClosetQuerySchema>;
 export type AnalyzeGarmentInput = z.infer<typeof analyzeGarmentInputSchema>;

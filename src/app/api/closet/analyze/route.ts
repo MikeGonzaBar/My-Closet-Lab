@@ -3,7 +3,6 @@ import "server-only";
 import { createClient } from "@/lib/supabase/server";
 import { analyzeGarmentInputSchema } from "@/features/closet/validation";
 import { getAIProvider } from "@/lib/ai/provider";
-import { resolveAIConfig } from "@/lib/ai/config";
 import { normalizeGarmentAnalysis } from "@/lib/ai/normalize";
 import { toAIProviderFailure } from "@/lib/ai/failures";
 
@@ -34,30 +33,30 @@ export async function POST(request: Request) {
   }
 
   const body = await readJsonBody(request);
-  const parsed = analyzeGarmentInputSchema.safeParse(body as any);
+  const parsed = analyzeGarmentInputSchema.safeParse(body);
   if (!parsed.success) {
     return json({ error: parsed.error.flatten() }, 422);
   }
 
-  const config = resolveAIConfig(process.env);
-  const provider = getAIProvider({
-    provider: config.provider,
-    apiKey: config.apiKey,
-  });
+  const provider = getAIProvider();
 
   try {
     const rawResult = await provider.analyzeGarment(parsed.data);
     const normalized = normalizeGarmentAnalysis(rawResult);
-    return json({ suggestion: normalized }, 200);
+    return json({ suggestion: normalized, provider: provider.name }, 200);
   } catch (err) {
     const failure = toAIProviderFailure(err);
+    const status = failure.state === "timed_out" ? 504 : 502;
     return json(
       {
         error: failure.message,
-        state: failure.state,
-        retryable: failure.retryable,
+        aiFailure: {
+          state: failure.state,
+          retryable: failure.retryable,
+        },
+        provider: provider.name,
       },
-      500
+      status
     );
   }
 }
