@@ -1,0 +1,295 @@
+-- RLS / Cross-User Isolation Tests - Outfits and Rotation History (Phase 6A)
+-- Run against a Supabase instance with the outfit/history migration applied
+-- (20261226000000_outfits_history_schema.sql).
+--
+-- Tables covered: recommendation_batches, outfits, outfit_items, item_events,
+-- outfit_feedback, occasion_requests.
+--
+-- Each block switches the authenticated user context (auth.uid()) between
+-- user A and user B. RLS must block all cross-user access, and child rows must
+-- also verify parent ownership (batch, outfit, wardrobe item). The same
+-- scenarios are executed through the live REST API with two temporary users
+-- by `pnpm test`.
+--
+-- Helpful pattern for a rolled-back transaction:
+--   set local role authenticated;
+--   select set_config('request.jwt.claims', '{"sub":"<user-uuid>","role":"authenticated"}', true);
+
+------------------------------------------------------------------------
+-- Test 1: recommendation_batches - owner CRUD, cross-user denial
+------------------------------------------------------------------------
+-- (as user A)
+-- insert into public.recommendation_batches (id, user_id, local_date, source)
+-- values ('a-batch', 'user-a-id', '2026-12-26', 'daily');
+-- Expected: insert succeeds
+--
+-- (as user B)
+-- select * from public.recommendation_batches where id = 'a-batch';
+-- Expected: 0 rows (RLS blocks read)
+--
+-- update public.recommendation_batches set prompt = 'Hacked' where id = 'a-batch';
+-- Expected: 0 rows affected
+--
+-- delete from public.recommendation_batches where id = 'a-batch';
+-- Expected: 0 rows affected
+--
+-- insert into public.recommendation_batches (user_id, local_date, source)
+-- values ('user-a-id', '2026-12-26', 'daily');
+-- Expected: RLS with-check violation (cannot spoof another user's user_id)
+--
+-- insert into public.recommendation_batches (user_id, local_date, source)
+-- values ('user-b-id', '2026-12-26', 'weekly');
+-- Expected: CHECK constraint violation (source vocabulary)
+
+------------------------------------------------------------------------
+-- Test 2: outfits - parent batch ownership gates inserts/updates
+------------------------------------------------------------------------
+-- (as user A)
+-- insert into public.outfits
+--   (id, user_id, batch_id, title, score, source)
+-- values ('a-outfit', 'user-a-id', 'a-batch', 'Oat Edit', 82, 'daily');
+-- Expected: insert succeeds
+--
+-- (as user B)
+-- select * from public.outfits where id = 'a-outfit';
+-- Expected: 0 rows
+--
+-- insert into public.outfits
+--   (id, user_id, batch_id, title, score, source)
+-- values ('b-cross', 'user-b-id', 'a-batch', 'Cross', 50, 'daily');
+-- Expected: RLS with-check violation (cannot attach outfit to A's batch)
+--
+-- insert into public.outfits
+--   (id, user_id, batch_id, title, score, source)
+-- values ('b-spoof', 'user-a-id', 'a-batch', 'Spoof', 50, 'daily');
+-- Expected: RLS with-check violation (cannot write as A)
+--
+-- update public.outfits set is_saved = true where id = 'a-outfit';
+-- Expected: 0 rows affected
+--
+-- delete from public.outfits where id = 'a-outfit';
+-- Expected: 0 rows affected
+--
+-- (as user B, own batch)
+-- insert into public.recommendation_batches (id, user_id, local_date, source)
+-- values ('b-batch', 'user-b-id', '2026-12-26', 'daily');
+-- insert into public.outfits (id, user_id, batch_id, title, score, source)
+-- values ('b-outfit', 'user-b-id', 'b-batch', 'B Edit', 60, 'daily');
+-- Expected: both succeed
+--
+-- (as user A)
+-- select * from public.outfits where id = 'b-outfit';
+-- Expected: 0 rows
+--
+-- (as user B)
+-- insert into public.outfits
+--   (user_id, batch_id, title, score, source)
+-- values ('user-b-id', 'b-batch', 'Bad score', 101, 'daily');
+-- Expected: CHECK constraint violation (score 0-100)
+--
+-- (as user B)
+-- insert into public.outfits
+--   (user_id, batch_id, title, score, source)
+-- values ('user-b-id', 'b-batch', 'Bad source', 50, 'weekly');
+-- Expected: CHECK constraint violation (source vocabulary)
+
+------------------------------------------------------------------------
+-- Test 3: outfit_items - outfit and wardrobe item ownership both required
+------------------------------------------------------------------------
+-- Preconditions: user A owns item 'a-item' and outfit 'a-outfit';
+-- user B owns item 'b-item' and outfit 'b-outfit'.
+--
+-- (as user A)
+-- insert into public.outfit_items (user_id, outfit_id, item_id, role, sort_order)
+-- values ('user-a-id', 'a-outfit', 'a-item', 'top', 0);
+-- Expected: insert succeeds
+--
+-- (as user A)
+-- insert into public.outfit_items (user_id, outfit_id, item_id, role, sort_order)
+-- values ('user-a-id', 'a-outfit', 'a-item', 'top', 1);
+-- Expected: unique violation (one piece per role per outfit)
+--
+-- (as user B)
+-- select * from public.outfit_items where outfit_id = 'a-outfit';
+-- Expected: 0 rows
+--
+-- insert into public.outfit_items (user_id, outfit_id, item_id, role, sort_order)
+-- values ('user-b-id', 'a-outfit', 'b-item', 'top', 0);
+-- Expected: RLS with-check violation (cannot add piece to A's outfit)
+--
+-- insert into public.outfit_items (user_id, outfit_id, item_id, role, sort_order)
+-- values ('user-b-id', 'b-outfit', 'a-item', 'top', 0);
+-- Expected: RLS with-check violation (cannot use A's wardrobe item)
+--
+-- update public.outfit_items set sort_order = 9 where outfit_id = 'a-outfit';
+-- Expected: 0 rows affected
+--
+-- delete from public.outfit_items where outfit_id = 'a-outfit';
+-- Expected: 0 rows affected
+--
+-- (as user B)
+-- insert into public.outfit_items (user_id, outfit_id, item_id, role, sort_order)
+-- values ('user-b-id', 'b-outfit', 'b-item', 'top', 0);
+-- Expected: insert succeeds (positive control)
+--
+-- insert into public.outfit_items (user_id, outfit_id, item_id, role, sort_order)
+-- values ('user-b-id', 'b-outfit', 'b-item', 'hat', 1);
+-- Expected: CHECK constraint violation (role vocabulary)
+
+------------------------------------------------------------------------
+-- Test 4: item_events - append-only, item/outfit ownership checked
+------------------------------------------------------------------------
+-- (as user A)
+-- insert into public.item_events (id, user_id, item_id, outfit_id, type)
+-- values ('a-event', 'user-a-id', 'a-item', 'a-outfit', 'worn');
+-- Expected: insert succeeds
+--
+-- (as user A)
+-- insert into public.item_events (user_id, item_id, outfit_id, type)
+-- values ('user-a-id', 'a-item', null, 'generated');
+-- Expected: insert succeeds (nullable outfit_id allowed)
+--
+-- (as user B)
+-- select * from public.item_events where id = 'a-event';
+-- Expected: 0 rows
+--
+-- insert into public.item_events (user_id, item_id, outfit_id, type)
+-- values ('user-b-id', 'a-item', 'b-outfit', 'worn');
+-- Expected: RLS with-check violation (cannot reference A's item)
+--
+-- insert into public.item_events (user_id, item_id, outfit_id, type)
+-- values ('user-b-id', 'b-item', 'a-outfit', 'worn');
+-- Expected: RLS with-check violation (cannot reference A's outfit)
+--
+-- update public.item_events set type = 'rejected' where id = 'a-event';
+-- Expected: 0 rows affected / denied (no UPDATE policy; append-only)
+--
+-- (as user A)
+-- update public.item_events set type = 'rejected' where id = 'a-event';
+-- Expected: 0 rows affected / denied (owner cannot mutate history)
+--
+-- (as user B)
+-- delete from public.item_events where id = 'a-event';
+-- Expected: 0 rows affected
+--
+-- (as user A)
+-- delete from public.item_events where id = 'a-event';
+-- Expected: 1 row affected (owner delete allowed for account deletion/cleanup)
+--
+-- (as user B)
+-- insert into public.item_events (user_id, item_id, outfit_id, type)
+-- values ('user-b-id', 'b-item', 'b-outfit', 'bogus');
+-- Expected: CHECK constraint violation (type vocabulary)
+
+------------------------------------------------------------------------
+-- Test 5: outfit_feedback - append-only, outfit ownership checked
+------------------------------------------------------------------------
+-- (as user A)
+-- insert into public.outfit_feedback (id, user_id, outfit_id, type, note)
+-- values ('a-feedback', 'user-a-id', 'a-outfit', 'like', 'Great');
+-- Expected: insert succeeds
+--
+-- (as user B)
+-- select * from public.outfit_feedback where id = 'a-feedback';
+-- Expected: 0 rows
+--
+-- insert into public.outfit_feedback (user_id, outfit_id, type)
+-- values ('user-b-id', 'a-outfit', 'like');
+-- Expected: RLS with-check violation (cannot feedback A's outfit)
+--
+-- update public.outfit_feedback set note = 'Hacked' where id = 'a-feedback';
+-- Expected: 0 rows affected / denied (no UPDATE policy; append-only)
+--
+-- (as user A)
+-- update public.outfit_feedback set note = 'Hacked' where id = 'a-feedback';
+-- Expected: 0 rows affected / denied (owner cannot mutate feedback history)
+--
+-- (as user B)
+-- delete from public.outfit_feedback where id = 'a-feedback';
+-- Expected: 0 rows affected
+--
+-- (as user A)
+-- delete from public.outfit_feedback where id = 'a-feedback';
+-- Expected: 1 row affected (owner delete allowed to clear reactions)
+--
+-- (as user B)
+-- insert into public.outfit_feedback (user_id, outfit_id, type)
+-- values ('user-b-id', 'b-outfit', 'superlike');
+-- Expected: CHECK constraint violation (type vocabulary)
+
+------------------------------------------------------------------------
+-- Test 6: occasion_requests - owner-only CRUD
+------------------------------------------------------------------------
+-- (as user A)
+-- insert into public.occasion_requests (id, user_id, prompt, constraints)
+-- values ('a-request', 'user-a-id', 'Dinner', '{"occasion":"Dinner"}'::jsonb);
+-- Expected: insert succeeds
+--
+-- insert into public.occasion_requests (user_id, prompt)
+-- values ('user-a-id', 'No constraints');
+-- Expected: insert succeeds (constraints default to {})
+--
+-- (as user B)
+-- select * from public.occasion_requests where id = 'a-request';
+-- Expected: 0 rows
+--
+-- insert into public.occasion_requests (user_id, prompt, constraints)
+-- values ('user-a-id', 'Spoof', '{}'::jsonb);
+-- Expected: RLS with-check violation
+--
+-- insert into public.occasion_requests (user_id, prompt, constraints)
+-- values ('user-b-id', 'Bad constraints', '[]'::jsonb);
+-- Expected: CHECK constraint violation (constraints must be a JSON object)
+--
+-- update public.occasion_requests set prompt = 'Hacked' where id = 'a-request';
+-- Expected: 0 rows affected
+--
+-- delete from public.occasion_requests where id = 'a-request';
+-- Expected: 0 rows affected
+
+------------------------------------------------------------------------
+-- Test 7: anon / unauthenticated requests are denied on all outfit tables
+------------------------------------------------------------------------
+-- (as anon)
+-- select * from public.recommendation_batches;
+-- select * from public.outfits;
+-- select * from public.outfit_items;
+-- select * from public.item_events;
+-- select * from public.outfit_feedback;
+-- select * from public.occasion_requests;
+-- Expected: 0 rows or permission denied on each (no anon policy)
+--
+-- insert into public.recommendation_batches (user_id, local_date, source)
+-- values ('user-a-id', '2026-12-26', 'daily');
+-- Expected: RLS / permission violation (anon has no insert policy)
+
+------------------------------------------------------------------------
+-- Test 8: user A positive reads and cascade behavior
+------------------------------------------------------------------------
+-- (as user A)
+-- select * from public.recommendation_batches where id = 'a-batch';   -- 1 row
+-- select * from public.outfits where id = 'a-outfit';                 -- 1 row
+-- select * from public.outfit_items where outfit_id = 'a-outfit';     -- 1 row
+-- select * from public.item_events where outfit_id = 'a-outfit';      -- remaining rows
+-- select * from public.occasion_requests where id = 'a-request';      -- 1 row
+--
+-- delete from public.outfits where id = 'a-outfit';
+-- Expected: success; outfit_items, item_events, and outfit_feedback for that
+-- outfit are cascade-deleted; recommendation_batches remains
+--
+-- delete from public.recommendation_batches where id = 'a-batch';
+-- Expected: success after dependent outfits are removed
+--
+-- (as user B)
+-- select * from public.recommendation_batches where id = 'a-batch';   -- 0 rows
+-- select * from public.outfits where id = 'a-outfit';                 -- 0 rows
+
+------------------------------------------------------------------------
+-- Verification notes:
+-- - Executed live through `pnpm test` (temporary users + authenticated REST
+--   clients against the hosted project) for owner CRUD, cross-user read and
+--   write denial, child parent-ownership checks, append-only tables, and
+--   anonymous denial.
+-- - Local: supabase start; supabase db reset; run the same blocks with
+--   per-user JWTs (or supabase test db once pgTAP tests are added).
+------------------------------------------------------------------------

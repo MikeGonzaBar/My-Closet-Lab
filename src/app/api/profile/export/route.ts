@@ -27,6 +27,12 @@ export async function GET() {
     wardrobeItems,
     itemImages,
     garmentMeasurements,
+    recommendationBatches,
+    outfits,
+    outfitItems,
+    itemEvents,
+    outfitFeedback,
+    occasionRequests,
   ] = await Promise.all([
     supabase.from("profiles").select("*").eq("id", userId).maybeSingle(),
     supabase
@@ -54,6 +60,36 @@ export async function GET() {
       .select("*")
       .eq("user_id", userId)
       .order("created_at", { ascending: true }),
+    supabase
+      .from("recommendation_batches")
+      .select("*")
+      .eq("user_id", userId)
+      .order("created_at", { ascending: true }),
+    supabase
+      .from("outfits")
+      .select("*")
+      .eq("user_id", userId)
+      .order("created_at", { ascending: true }),
+    supabase
+      .from("outfit_items")
+      .select("*")
+      .eq("user_id", userId)
+      .order("sort_order", { ascending: true }),
+    supabase
+      .from("item_events")
+      .select("*")
+      .eq("user_id", userId)
+      .order("created_at", { ascending: true }),
+    supabase
+      .from("outfit_feedback")
+      .select("*")
+      .eq("user_id", userId)
+      .order("created_at", { ascending: true }),
+    supabase
+      .from("occasion_requests")
+      .select("*")
+      .eq("user_id", userId)
+      .order("created_at", { ascending: true }),
   ]);
 
   const failed = [
@@ -63,6 +99,12 @@ export async function GET() {
     wardrobeItems.error,
     itemImages.error,
     garmentMeasurements.error,
+    recommendationBatches.error,
+    outfits.error,
+    outfitItems.error,
+    itemEvents.error,
+    outfitFeedback.error,
+    occasionRequests.error,
   ].find(Boolean);
 
   if (failed) {
@@ -84,6 +126,12 @@ export async function GET() {
     wardrobeItems: wardrobeItems.data ?? [],
     itemImages: itemImages.data ?? [],
     garmentMeasurements: garmentMeasurements.data ?? [],
+    recommendationBatches: recommendationBatches.data ?? [],
+    outfits: outfits.data ?? [],
+    outfitItems: outfitItems.data ?? [],
+    itemEvents: itemEvents.data ?? [],
+    outfitFeedback: outfitFeedback.data ?? [],
+    occasionRequests: occasionRequests.data ?? [],
   };
 
   return json(bundle, 200, {

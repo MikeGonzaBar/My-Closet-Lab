@@ -259,6 +259,55 @@ async function storageDeleteDirect({ accessToken, path }) {
   return { status: response.status, ok: response.ok };
 }
 
+async function rest(
+  path,
+  { method = "GET", accessToken, body, prefer } = {}
+) {
+  const headers = { apikey: ANON_KEY };
+  if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  if (prefer) headers.Prefer = prefer;
+  const response = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  let data = null;
+  try {
+    data = await response.json();
+  } catch {
+    data = null;
+  }
+  return { status: response.status, ok: response.ok, data };
+}
+
+function expectRlsDenied(result, label) {
+  ok(
+    result.status >= 400,
+    `${label}: expected denial, got ${result.status} (${JSON.stringify(result.data).slice(0, 200)})`
+  );
+}
+
+function expectNoRowsAffected(result, label) {
+  if (result.status >= 400) return;
+  const rows = Array.isArray(result.data) ? result.data : [];
+  equal(rows.length, 0, `${label}: expected 0 rows affected`);
+}
+
+async function restInsert(table, row, accessToken, label) {
+  const result = await rest(table, {
+    method: "POST",
+    accessToken,
+    body: row,
+    prefer: "return=representation",
+  });
+  ok(
+    result.status === 200 || result.status === 201,
+    `${label}: expected insert success, got ${result.status} (${JSON.stringify(result.data).slice(0, 200)})`
+  );
+  return Array.isArray(result.data) ? result.data[0] : result.data;
+}
+
 async function listUserObjects(userId) {
   const paths = [];
   async function walk(prefix) {
@@ -404,6 +453,8 @@ test("Phase 3D live account, closet, Storage, export, and deletion API", async (
   let userA;
   let userB;
   let firstMeasurementId = null;
+  let outfitHistoryA = null;
+  let outfitHistoryB = null;
   const createdIds = [];
 
   try {
@@ -1393,6 +1444,421 @@ test("Phase 3D live account, closet, Storage, export, and deletion API", async (
       equal(restoredList.data.items.length, 1, "restored item returns to active");
     });
 
+    await t.test("outfit and history tables enforce owner-only RLS and child ownership", async () => {
+      // Positive control: user A writes through owner-scoped tables.
+      const batchA = await restInsert(
+        "recommendation_batches",
+        {
+          user_id: userA.id,
+          local_date: "2026-12-26",
+          source: "daily",
+          prompt: null,
+          constraints: null,
+        },
+        userA.accessToken,
+        "A inserts batch"
+      );
+      equal(batchA.user_id, userA.id, "A batch owned by A");
+
+      const outfitA = await restInsert(
+        "outfits",
+        {
+          user_id: userA.id,
+          batch_id: batchA.id,
+          title: "Oat Linen Edit",
+          score: 82,
+          reason: "Built from ready-to-wear pieces.",
+          occasion: "Daily Rotation",
+          weather_summary: "All-season Edit",
+          source: "daily",
+          is_saved: false,
+        },
+        userA.accessToken,
+        "A inserts outfit"
+      );
+      equal(outfitA.batch_id, batchA.id, "A outfit linked to A batch");
+
+      const outfitItemA = await restInsert(
+        "outfit_items",
+        {
+          user_id: userA.id,
+          outfit_id: outfitA.id,
+          item_id: itemA,
+          role: "top",
+          sort_order: 0,
+        },
+        userA.accessToken,
+        "A inserts outfit item"
+      );
+      equal(outfitItemA.item_id, itemA, "A outfit item linked to A item");
+
+      const duplicateRole = await rest("outfit_items", {
+        method: "POST",
+        accessToken: userA.accessToken,
+        body: {
+          user_id: userA.id,
+          outfit_id: outfitA.id,
+          item_id: itemA,
+          role: "top",
+          sort_order: 1,
+        },
+      });
+      expectRlsDenied(duplicateRole, "duplicate outfit role rejected");
+
+      const eventA = await restInsert(
+        "item_events",
+        {
+          user_id: userA.id,
+          item_id: itemA,
+          outfit_id: outfitA.id,
+          type: "worn",
+        },
+        userA.accessToken,
+        "A inserts item event"
+      );
+
+      const feedbackA = await restInsert(
+        "outfit_feedback",
+        {
+          user_id: userA.id,
+          outfit_id: outfitA.id,
+          type: "like",
+          note: "Great",
+        },
+        userA.accessToken,
+        "A inserts feedback"
+      );
+
+      const requestA = await restInsert(
+        "occasion_requests",
+        {
+          user_id: userA.id,
+          prompt: "Dinner",
+          constraints: { occasion: "Dinner" },
+        },
+        userA.accessToken,
+        "A inserts occasion request"
+      );
+
+      const rowsA = [
+        ["recommendation_batches", batchA.id, { prompt: "Hacked" }],
+        ["outfits", outfitA.id, { is_saved: true }],
+        ["outfit_items", outfitItemA.id, { sort_order: 9 }],
+        ["item_events", eventA.id, { type: "rejected" }],
+        ["outfit_feedback", feedbackA.id, { note: "Hacked" }],
+        ["occasion_requests", requestA.id, { prompt: "Hacked" }],
+      ];
+
+      for (const [table, id] of rowsA) {
+        const ownRead = await rest(`${table}?id=eq.${id}&select=id`, {
+          accessToken: userA.accessToken,
+        });
+        equal(ownRead.status, 200, `A reads own ${table}`);
+        equal(ownRead.data?.length, 1, `A reads own ${table} row`);
+      }
+
+      // Positive control: user B writes their own rows.
+      const batchB = await restInsert(
+        "recommendation_batches",
+        {
+          user_id: userB.id,
+          local_date: "2026-12-26",
+          source: "daily",
+        },
+        userB.accessToken,
+        "B inserts batch"
+      );
+      const outfitB = await restInsert(
+        "outfits",
+        {
+          user_id: userB.id,
+          batch_id: batchB.id,
+          title: "B Edit",
+          score: 60,
+          source: "daily",
+        },
+        userB.accessToken,
+        "B inserts outfit"
+      );
+      const outfitItemB = await restInsert(
+        "outfit_items",
+        {
+          user_id: userB.id,
+          outfit_id: outfitB.id,
+          item_id: itemB,
+          role: "top",
+          sort_order: 0,
+        },
+        userB.accessToken,
+        "B inserts outfit item"
+      );
+      const eventB = await restInsert(
+        "item_events",
+        {
+          user_id: userB.id,
+          item_id: itemB,
+          outfit_id: outfitB.id,
+          type: "generated",
+        },
+        userB.accessToken,
+        "B inserts item event"
+      );
+      const feedbackB = await restInsert(
+        "outfit_feedback",
+        {
+          user_id: userB.id,
+          outfit_id: outfitB.id,
+          type: "save",
+          note: null,
+        },
+        userB.accessToken,
+        "B inserts feedback"
+      );
+      const requestB = await restInsert(
+        "occasion_requests",
+        {
+          user_id: userB.id,
+          prompt: "Weekend",
+          constraints: {},
+        },
+        userB.accessToken,
+        "B inserts occasion request"
+      );
+
+      outfitHistoryA = {
+        batchId: batchA.id,
+        outfitId: outfitA.id,
+        outfitItemId: outfitItemA.id,
+        eventId: eventA.id,
+        feedbackId: feedbackA.id,
+        requestId: requestA.id,
+      };
+      outfitHistoryB = {
+        batchId: batchB.id,
+        outfitId: outfitB.id,
+        outfitItemId: outfitItemB.id,
+        eventId: eventB.id,
+        feedbackId: feedbackB.id,
+        requestId: requestB.id,
+      };
+
+      // Cross-user reads return no rows.
+      for (const [table, id] of rowsA) {
+        const otherRead = await rest(`${table}?id=eq.${id}&select=*`, {
+          accessToken: userB.accessToken,
+        });
+        equal(otherRead.status, 200, `B read ${table} status`);
+        equal(otherRead.data?.length ?? 0, 0, `B cannot read A's ${table} row`);
+      }
+      for (const [table, id] of [
+        ["recommendation_batches", batchB.id],
+        ["outfits", outfitB.id],
+      ]) {
+        const otherRead = await rest(`${table}?id=eq.${id}&select=*`, {
+          accessToken: userA.accessToken,
+        });
+        equal(otherRead.status, 200, `A read ${table} status`);
+        equal(otherRead.data?.length ?? 0, 0, `A cannot read B's ${table} row`);
+      }
+
+      // Anonymous requests are denied on every outfit/history table.
+      for (const [table] of rowsA) {
+        const anonRead = await rest(`${table}?select=id`, {});
+        ok(
+          anonRead.status >= 400 ||
+            (Array.isArray(anonRead.data) && anonRead.data.length === 0),
+          `anon cannot read ${table}`
+        );
+      }
+      const anonInsert = await rest("recommendation_batches", {
+        method: "POST",
+        body: {
+          user_id: userA.id,
+          local_date: "2026-12-26",
+          source: "daily",
+        },
+      });
+      expectRlsDenied(anonInsert, "anon cannot insert batch");
+
+      // Cross-user writes and child-parent ownership checks.
+      expectRlsDenied(
+        await rest("recommendation_batches", {
+          method: "POST",
+          accessToken: userB.accessToken,
+          body: {
+            user_id: userA.id,
+            local_date: "2026-12-26",
+            source: "daily",
+          },
+        }),
+        "B cannot spoof batch owner"
+      );
+      expectRlsDenied(
+        await rest("outfits", {
+          method: "POST",
+          accessToken: userB.accessToken,
+          body: {
+            user_id: userB.id,
+            batch_id: batchA.id,
+            title: "Cross",
+            score: 50,
+            source: "daily",
+          },
+        }),
+        "B cannot attach outfit to A's batch"
+      );
+      expectRlsDenied(
+        await rest("outfits", {
+          method: "POST",
+          accessToken: userB.accessToken,
+          body: {
+            user_id: userA.id,
+            batch_id: batchA.id,
+            title: "Spoof",
+            score: 50,
+            source: "daily",
+          },
+        }),
+        "B cannot create outfit as A"
+      );
+      expectRlsDenied(
+        await rest("outfit_items", {
+          method: "POST",
+          accessToken: userB.accessToken,
+          body: {
+            user_id: userB.id,
+            outfit_id: outfitA.id,
+            item_id: itemB,
+            role: "top",
+            sort_order: 0,
+          },
+        }),
+        "B cannot attach piece to A's outfit"
+      );
+      expectRlsDenied(
+        await rest("outfit_items", {
+          method: "POST",
+          accessToken: userB.accessToken,
+          body: {
+            user_id: userB.id,
+            outfit_id: outfitB.id,
+            item_id: itemA,
+            role: "bottom",
+            sort_order: 1,
+          },
+        }),
+        "B cannot use A's item in outfit"
+      );
+      expectRlsDenied(
+        await rest("item_events", {
+          method: "POST",
+          accessToken: userB.accessToken,
+          body: {
+            user_id: userB.id,
+            item_id: itemA,
+            outfit_id: outfitB.id,
+            type: "worn",
+          },
+        }),
+        "B cannot reference A's item in event"
+      );
+      expectRlsDenied(
+        await rest("item_events", {
+          method: "POST",
+          accessToken: userB.accessToken,
+          body: {
+            user_id: userB.id,
+            item_id: itemB,
+            outfit_id: outfitA.id,
+            type: "worn",
+          },
+        }),
+        "B cannot reference A's outfit in event"
+      );
+      expectRlsDenied(
+        await rest("outfit_feedback", {
+          method: "POST",
+          accessToken: userB.accessToken,
+          body: {
+            user_id: userB.id,
+            outfit_id: outfitA.id,
+            type: "like",
+          },
+        }),
+        "B cannot feedback A's outfit"
+      );
+      expectRlsDenied(
+        await rest("occasion_requests", {
+          method: "POST",
+          accessToken: userB.accessToken,
+          body: {
+            user_id: userA.id,
+            prompt: "Spoof",
+            constraints: {},
+          },
+        }),
+        "B cannot spoof occasion request owner"
+      );
+
+      // Cross-user updates/deletes affect 0 rows.
+      for (const [table, id, patch] of rowsA) {
+        const update = await rest(`${table}?id=eq.${id}`, {
+          method: "PATCH",
+          accessToken: userB.accessToken,
+          body: patch,
+          prefer: "return=representation",
+        });
+        expectNoRowsAffected(update, `B update of A's ${table}`);
+        const del = await rest(`${table}?id=eq.${id}`, {
+          method: "DELETE",
+          accessToken: userB.accessToken,
+          prefer: "return=representation",
+        });
+        expectNoRowsAffected(del, `B delete of A's ${table}`);
+      }
+
+      // History is append-only even for the owner.
+      const ownerEventUpdate = await rest(`item_events?id=eq.${eventA.id}`, {
+        method: "PATCH",
+        accessToken: userA.accessToken,
+        body: { type: "rejected" },
+        prefer: "return=representation",
+      });
+      expectNoRowsAffected(ownerEventUpdate, "owner cannot update item_events");
+      const ownerFeedbackUpdate = await rest(
+        `outfit_feedback?id=eq.${feedbackA.id}`,
+        {
+          method: "PATCH",
+          accessToken: userA.accessToken,
+          body: { note: "Hacked" },
+          prefer: "return=representation",
+        }
+      );
+      expectNoRowsAffected(
+        ownerFeedbackUpdate,
+        "owner cannot update outfit_feedback"
+      );
+
+      // A's rows remain intact after all cross-user attempts.
+      for (const [table, id] of rowsA) {
+        const stillOwned = await rest(`${table}?id=eq.${id}&select=id`, {
+          accessToken: userA.accessToken,
+        });
+        equal(stillOwned.status, 200, `A ${table} readable after B attempts`);
+        equal(stillOwned.data?.length, 1, `A ${table} survived B attempts`);
+      }
+      const eventCheck = await rest(
+        `item_events?id=eq.${eventA.id}&select=type`,
+        { accessToken: userA.accessToken }
+      );
+      equal(eventCheck.data?.[0]?.type, "worn", "event type unchanged");
+      const feedbackCheck = await rest(
+        `outfit_feedback?id=eq.${feedbackA.id}&select=note`,
+        { accessToken: userA.accessToken }
+      );
+      equal(feedbackCheck.data?.[0]?.note, "Great", "feedback note unchanged");
+    });
+
     await t.test("account export includes only the signed-in user's complete data", async () => {
       const exportA = await api("/api/profile/export", { cookie: userA.cookie });
       expectStatus(exportA, 200, "export A");
@@ -1424,6 +1890,18 @@ test("Phase 3D live account, closet, Storage, export, and deletion API", async (
         "export image metadata uses private path"
       );
       equal(exportA.data.garmentMeasurements.length, 1, "export includes garment measurement");
+      equal(exportA.data.recommendationBatches.length, 1, "export includes A's batch");
+      equal(exportA.data.recommendationBatches[0].id, outfitHistoryA.batchId);
+      equal(exportA.data.outfits.length, 1, "export includes A's outfit");
+      equal(exportA.data.outfits[0].id, outfitHistoryA.outfitId);
+      equal(exportA.data.outfitItems.length, 1, "export includes A's outfit item");
+      equal(exportA.data.outfitItems[0].id, outfitHistoryA.outfitItemId);
+      equal(exportA.data.itemEvents.length, 1, "export includes A's item event");
+      equal(exportA.data.itemEvents[0].id, outfitHistoryA.eventId);
+      equal(exportA.data.outfitFeedback.length, 1, "export includes A's feedback");
+      equal(exportA.data.outfitFeedback[0].id, outfitHistoryA.feedbackId);
+      equal(exportA.data.occasionRequests.length, 1, "export includes A's occasion request");
+      equal(exportA.data.occasionRequests[0].id, outfitHistoryA.requestId);
       for (const forbidden of [
         userB.id,
         userB.email,
@@ -1431,6 +1909,14 @@ test("Phase 3D live account, closet, Storage, export, and deletion API", async (
         itemB,
         "Phase 3D Other Jacket",
         upB.storagePath,
+        outfitHistoryB.batchId,
+        outfitHistoryB.outfitId,
+        outfitHistoryB.outfitItemId,
+        outfitHistoryB.eventId,
+        outfitHistoryB.feedbackId,
+        outfitHistoryB.requestId,
+        "B Edit",
+        "Weekend",
       ]) {
         ok(!textA.includes(forbidden), `A export must not contain B's ${forbidden}`);
       }
@@ -1442,6 +1928,14 @@ test("Phase 3D live account, closet, Storage, export, and deletion API", async (
       equal(exportB.data.wardrobeItems.length, 1);
       equal(exportB.data.wardrobeItems[0].id, itemB);
       equal(exportB.data.measurements.length, 0, "B has no measurements");
+      equal(exportB.data.recommendationBatches.length, 1, "export includes B's batch");
+      equal(exportB.data.recommendationBatches[0].id, outfitHistoryB.batchId);
+      equal(exportB.data.outfits.length, 1, "export includes B's outfit");
+      equal(exportB.data.outfits[0].id, outfitHistoryB.outfitId);
+      equal(exportB.data.outfitItems.length, 1, "export includes B's outfit item");
+      equal(exportB.data.itemEvents.length, 1, "export includes B's item event");
+      equal(exportB.data.outfitFeedback.length, 1, "export includes B's feedback");
+      equal(exportB.data.occasionRequests.length, 1, "export includes B's occasion request");
       const textB = JSON.stringify(exportB.data);
       for (const forbidden of [
         userA.id,
@@ -1449,6 +1943,14 @@ test("Phase 3D live account, closet, Storage, export, and deletion API", async (
         "Ava Phase Three",
         itemA,
         upReplacement.storagePath,
+        outfitHistoryA.batchId,
+        outfitHistoryA.outfitId,
+        outfitHistoryA.outfitItemId,
+        outfitHistoryA.eventId,
+        outfitHistoryA.feedbackId,
+        outfitHistoryA.requestId,
+        "Oat Linen Edit",
+        "Dinner",
       ]) {
         ok(!textB.includes(forbidden), `B export must not contain A's ${forbidden}`);
       }
@@ -1504,6 +2006,12 @@ test("Phase 3D live account, closet, Storage, export, and deletion API", async (
       ok(!authUser.data.user, "auth user removed");
 
       for (const [table, column] of [
+        ["outfit_feedback", "user_id"],
+        ["item_events", "user_id"],
+        ["outfit_items", "user_id"],
+        ["outfits", "user_id"],
+        ["occasion_requests", "user_id"],
+        ["recommendation_batches", "user_id"],
         ["garment_measurements", "user_id"],
         ["item_images", "user_id"],
         ["wardrobe_items", "user_id"],
@@ -1549,6 +2057,8 @@ test("Phase 3D live account, closet, Storage, export, and deletion API", async (
       const exportA = await api("/api/profile/export", { cookie: userA.cookie });
       expectStatus(exportA, 200, "A's export remains after B deletion");
       equal(exportA.data.wardrobeItems[0].id, itemA);
+      equal(exportA.data.outfits.length, 1, "A's outfit history remains after B deletion");
+      equal(exportA.data.outfits[0].id, outfitHistoryA.outfitId);
     });
   } finally {
     for (const id of createdIds) {

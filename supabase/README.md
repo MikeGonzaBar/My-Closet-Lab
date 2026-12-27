@@ -11,8 +11,9 @@ Apply in order (handled by `supabase db push` / `supabase db reset`):
 3. `20261223222541_onboarding_profiles.sql` — `profiles`, `style_preferences`, `body_measurements`, RLS, grants, and the `on_auth_user_created` trigger.
 4. `20261223230000_wardrobe_schema.sql` — `wardrobe_items`, `item_images`, `garment_measurements`, constraints, RLS, grants, indexes.
 5. `20261224000000_wardrobe_child_ownership_rls.sql` — parent-item ownership checks for child rows.
-6. `20261224010000_closet_images_storage.sql` — canonical private `closet-images` bucket (10 MiB, `image/webp` only) and owner-only Storage policies.
-7. `20261224020000_closet_images_policy_dedupe.sql` — removes duplicate Storage policies.
+6. `20261224010000_closet_images_storage.sql` - canonical private `closet-images` bucket (10 MiB, `image/webp` only) and owner-only Storage policies.
+7. `20261224020000_closet_images_policy_dedupe.sql` - removes duplicate Storage policies.
+8. `20261226000000_outfits_history_schema.sql` - `recommendation_batches`, `outfits`, `outfit_items`, `item_events`, `outfit_feedback`, `occasion_requests`, with constraints, owner/parent-ownership RLS, grants, and indexes.
 
 ## Local and hosted commands
 
@@ -28,4 +29,4 @@ Keep secret/service-role keys only in `.env.local` (ignored) or server environme
 
 ## RLS runbooks and live checks
 
-The `.sql` files in `tests/` document the expected owner/cross-user/anonymous outcomes for each table and for private Storage objects. They are not pgTAP assertions; the executable checks live in `pnpm test` (`tests/integration/live-api.test.mjs`), which creates two temporary users and probes the REST and Storage APIs for allowed and denied cases.
+The `.sql` files in `tests/` document the expected owner/cross-user/anonymous outcomes for each table and for private Storage objects (`rls_cross_user_isolation.sql`, `rls_closet_isolation.sql`, `rls_outfits_isolation.sql`, `rls_closet_storage_isolation.sql`). They are not pgTAP assertions; the executable checks live in `pnpm test` (`tests/integration/live-api.test.mjs`), which creates two temporary users and probes the REST and Storage APIs for allowed and denied cases, including outfit/history child ownership and append-only history tables.

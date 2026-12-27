@@ -80,7 +80,7 @@ Open `http://localhost:3000`. New signups receive profile/preferences rows throu
 | `pnpm lint` | Run ESLint |
 | `pnpm exec tsc --noEmit` | Type-check |
 | `pnpm build` / `pnpm start` | Production build / serve |
-| `pnpm test:unit` | AI configuration, provider selection/fallback, timeout/retry, output sanitization, and failure-state unit tests (no server or keys needed) |
+| `pnpm test:unit` | AI provider/output and recommendation-engine unit tests (no server or keys needed) |
 | `pnpm test` | Live integration API/Storage/RLS matrix (see below) |
 | `pnpm test:e2e` | Headless browser smoke flow for `/profile` (see below) |
 
@@ -107,9 +107,21 @@ Both routes require an authenticated Supabase session, validate their JSON body 
 
 Provider failures return `{ error, aiFailure: { state, retryable }, provider }` with fixed user-safe messages (`state` is `malformed`, `timed_out`, or `unavailable`). The UI shows the message and offers retry only when `retryable` is true; manual entry always remains available and AI output is never auto-saved.
 
+### Recommendation engine
+
+The pure recommendation engine lives in `src/lib/recommendations/engine.ts` (types in `src/lib/recommendations/types.ts`). It takes an `EngineState` snapshot (available wardrobe, preferences/measurements, outfit history/feedback, item events, and request constraints) and returns ranked `CandidateOutfit`s without writing to storage.
+
+- **Outfit structure:** separates use a top + bottom (plus footwear when available). One-piece items are a first-class alternative that substitutes for top + bottom. Outerwear, base layers, and accessories are optional scored additions, never required.
+- **Scoring:** candidates match occasion, dress code, weather context, style/color preferences, request exclusions, and featured items. Requests with hard exclusions are ranked by fewest violations, and `featureItemIds` keep explicitly requested pieces first.
+- **Graceful relaxation:** instead of returning zero outfits, the engine drops only the unavoidable constraints in priority order — featured items, then category exclusions, then term exclusions. The batch adapter appends a relaxed-preference note to the outfit reason when that happens.
+- **Rotation at 6/10 strictness:** wear recency/frequency from `lastWornAt`, `wearCount`, and `worn` item events yields a 0–1 penalty weighted by `ROTATION_STRICTNESS` (`0.6`) across a 50-point span (up to 30 points), while the item match contributes up to 50 points on a 55 baseline. Neglected pieces are preferred at equal match, while a strong style/request match still outranks rotation.
+- **Batches:** `src/features/outfits/engine-batch.ts` is a pure adapter that maps candidates to `RecommendationBatch`, `Outfit`, and `OutfitItem` rows (roles via `CATEGORY_TO_ROLE`, including `one_piece`). Daily batches are reused per local day and regenerating rotates the ranking with an offset; custom batches persist the prompt/constraints as an `occasion_request`. The repository records `generated` item events.
+
+`tests/unit/recommendations.test.mts` covers one-piece substitution, strict and partial relaxation, rotation vs. strong style match, unavailable/featured items, offset rotation, and batch-record mapping.
+
 ### Integration tests (`pnpm test`)
 
-`tests/integration/live-api.test.mjs` uses Node's built-in test runner against a running server and Supabase project. It creates temporary Auth users, exercises profile/preferences/measurements CRUD, private upload validation/cleanup, closet create/edit/archive/restore, AI analyze endpoint auth/validation/advisory behavior, cross-user and anonymous denial, Storage signed access, account export contents, and confirmed account deletion (Storage objects + owned rows + Auth user). Test users and their data are removed in `finally`.
+`tests/integration/live-api.test.mjs` uses Node's built-in test runner against a running server and Supabase project. It creates temporary Auth users, exercises profile/preferences/measurements CRUD, private upload validation/cleanup, closet create/edit/archive/restore, outfit/history table RLS and child ownership, AI analyze endpoint auth/validation/advisory behavior, cross-user and anonymous denial, Storage signed access, account export contents, and confirmed account deletion (Storage objects + owned rows + Auth user). Test users and their data are removed in `finally`.
 
 1. Start the production build against the target environment:
 
@@ -136,7 +148,7 @@ The suite reads `.env.local` for `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABA
 
 ### Supabase/RLS verification
 
-The SQL files in `supabase/tests/` are scenario runbooks documenting the expected RLS results for onboarding tables (`rls_cross_user_isolation.sql`), wardrobe items/children (`rls_closet_isolation.sql`), and private Storage (`rls_closet_storage_isolation.sql`). The same owner/non-owner/anonymous matrices are executed through the live REST/Storage API and two temporary users by `pnpm test`.
+The SQL files in `supabase/tests/` are scenario runbooks documenting the expected RLS results for onboarding tables (`rls_cross_user_isolation.sql`), wardrobe items/children (`rls_closet_isolation.sql`), outfit/history tables (`rls_outfits_isolation.sql`), and private Storage (`rls_closet_storage_isolation.sql`). The same owner/non-owner/anonymous matrices are executed through the live REST/Storage API and two temporary users by `pnpm test`.
 
 Useful Supabase CLI commands:
 
