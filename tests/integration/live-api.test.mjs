@@ -70,6 +70,14 @@ function equal(actual, expected, message) {
   assert.equal(actual, expected, message);
 }
 
+function sameInstant(actual, expected, message) {
+  assert.equal(
+    typeof actual === "string" ? Date.parse(actual) : NaN,
+    typeof expected === "string" ? Date.parse(expected) : NaN,
+    message
+  );
+}
+
 function expectStatus(response, expected, label) {
   const list = Array.isArray(expected) ? expected : [expected];
   assert.ok(
@@ -107,6 +115,22 @@ async function api(
     data = null;
   }
   return { status: response.status, data, headers: response.headers };
+}
+
+async function rawApi(
+  path,
+  { method = "GET", cookie, body, contentType = "application/json" } = {}
+) {
+  const headers = { "Content-Type": contentType };
+  if (cookie) headers.Cookie = cookie;
+  const response = await fetch(`${BASE_URL}${path}`, { method, headers, body });
+  let data = null;
+  try {
+    data = await response.json();
+  } catch {
+    data = null;
+  }
+  return { status: response.status, data };
 }
 
 async function createUser(label, metadata = {}) {
@@ -2060,6 +2084,1535 @@ test("Phase 3D live account, closet, Storage, export, and deletion API", async (
       equal(exportA.data.outfits.length, 1, "A's outfit history remains after B deletion");
       equal(exportA.data.outfits[0].id, outfitHistoryA.outfitId);
     });
+  } finally {
+    for (const id of createdIds) {
+      await forceCleanupUser(id);
+    }
+  }
+});
+
+test("Phase 6B live outfits, history, feedback, and piece swap API", async (t) => {
+  const createdIds = [];
+
+  try {
+    const fixtures = await makeFixtures();
+    const createdC = await createUser("phase6b-c", {
+      display_name: "Phase 6B C",
+    });
+    const createdD = await createUser("phase6b-d", {
+      display_name: "Phase 6B D",
+    });
+    createdIds.push(createdC.id, createdD.id);
+    const userC = { ...createdC, ...(await signIn(createdC.email)) };
+    const userD = { ...createdD, ...(await signIn(createdD.email)) };
+
+    const ids = {
+      topA: randomUUID(),
+      topB: randomUUID(),
+      topC: randomUUID(),
+      bottomA: randomUUID(),
+      shoeA: randomUUID(),
+      shoeB: randomUUID(),
+      laundry: randomUUID(),
+    };
+
+    async function seedItem(cookie, id, overrides, label) {
+      const response = await api("/api/closet", {
+        method: "POST",
+        cookie,
+        json: baseItemPayload({ id, ...overrides }),
+      });
+      expectStatus(response, 201, `seed ${label}`);
+      return response.data.item;
+    }
+
+    async function reactionFor(outfitId) {
+      const response = await api(`/api/outfits?outfitId=${outfitId}`, {
+        cookie: userC.cookie,
+      });
+      expectStatus(response, 200, "GET outfit reaction");
+      const view = response.data.outfits.find(
+        (entry) => entry.outfit.id === outfitId
+      );
+      ok(view, "outfit view exists for reaction check");
+      return view.reaction;
+    }
+
+    const upload = await uploadRaw({
+      cookie: userC.cookie,
+      buffer: fixtures.exifJpeg,
+      type: "image/jpeg",
+      filename: "chinos.jpg",
+      itemId: ids.bottomA,
+      kind: "primary",
+    });
+    expectStatus(upload, 201, "upload bottom primary image");
+    const upBottom = upload.data.image;
+
+    await seedItem(
+      userC.cookie,
+      ids.topA,
+      {
+        name: "Oat Linen Shirt",
+        category: "tops",
+        subcategory: "Shirt",
+        color: "Oat",
+        fabric: "Linen",
+        formality: "smart-casual",
+        styleTags: ["minimalist", "layering"],
+        seasons: ["spring", "summer", "fall"],
+        imageUrl: "https://images.example.com/tops/oat-shirt.jpg",
+        imageAlt: "Oat linen shirt",
+      },
+      "top A"
+    );
+    await seedItem(
+      userC.cookie,
+      ids.topB,
+      {
+        name: "Charcoal Oxford",
+        category: "tops",
+        subcategory: "Shirt",
+        color: "Charcoal",
+        fabric: "Cotton",
+        formality: "smart-casual",
+        styleTags: ["minimalist"],
+        imageUrl: "https://images.example.com/tops/charcoal-oxford.jpg",
+        imageAlt: "Charcoal oxford shirt",
+      },
+      "top B"
+    );
+    await seedItem(
+      userC.cookie,
+      ids.topC,
+      {
+        name: "Navy Knit Polo",
+        category: "tops",
+        subcategory: "Polo",
+        color: "Navy",
+        fabric: "Knit",
+        formality: "formal",
+        styleTags: ["minimalist"],
+        imageUrl: "https://images.example.com/tops/navy-polo.jpg",
+        imageAlt: "Navy knit polo",
+      },
+      "top C"
+    );
+    await seedItem(
+      userC.cookie,
+      ids.bottomA,
+      {
+        name: "Charcoal Chinos",
+        category: "bottoms",
+        subcategory: "Chinos",
+        color: "Charcoal",
+        fabric: "Cotton Twill",
+        formality: "smart-casual",
+        styleTags: ["minimalist", "tailored"],
+        imageUrl: "",
+        imageAlt: "Charcoal chinos",
+        primaryImage: {
+          storagePath: upBottom.storagePath,
+          thumbnailPath: upBottom.thumbnailPath,
+          url: "",
+          alt: "Charcoal chinos",
+          width: upBottom.width,
+          height: upBottom.height,
+          thumbnailWidth: upBottom.thumbnailWidth,
+          thumbnailHeight: upBottom.thumbnailHeight,
+        },
+      },
+      "bottom A"
+    );
+    await seedItem(
+      userC.cookie,
+      ids.shoeA,
+      {
+        name: "Chestnut Leather Loafers",
+        category: "footwear",
+        subcategory: "Loafers",
+        color: "Tan",
+        fabric: "Leather",
+        styleTags: ["minimalist"],
+        imageUrl: "https://images.example.com/shoes/loafers.jpg",
+        imageAlt: "Chestnut leather loafers",
+      },
+      "shoe A"
+    );
+    await seedItem(
+      userC.cookie,
+      ids.shoeB,
+      {
+        name: "White Canvas Sneakers",
+        category: "footwear",
+        subcategory: "Sneakers",
+        color: "White",
+        fabric: "Canvas",
+        styleTags: ["minimalist"],
+        imageUrl: "https://images.example.com/shoes/sneakers.jpg",
+        imageAlt: "White canvas sneakers",
+      },
+      "shoe B"
+    );
+    await seedItem(
+      userC.cookie,
+      ids.laundry,
+      {
+        name: "Laundry Shirt",
+        category: "tops",
+        subcategory: "Shirt",
+        color: "White",
+        status: "laundry",
+        imageUrl: "https://images.example.com/tops/laundry-shirt.jpg",
+        imageAlt: "Laundry shirt",
+      },
+      "laundry top"
+    );
+
+    const state = {};
+
+    await t.test(
+      "outfit routes reject anonymous, malformed, invalid, and cross-user requests",
+      async () => {
+        for (const [method, path, json] of [
+          ["GET", "/api/outfits?today=true"],
+          ["POST", "/api/outfits", { source: "daily" }],
+          ["PATCH", `/api/outfits/${randomUUID()}`, { isSaved: true }],
+          ["POST", `/api/outfits/${randomUUID()}/feedback`, { type: "like" }],
+          ["DELETE", `/api/outfits/${randomUUID()}/feedback?type=like`],
+          [
+            "POST",
+            `/api/outfits/${randomUUID()}/pieces/top`,
+            { itemId: randomUUID() },
+          ],
+        ]) {
+          const response = await api(path, { method, json });
+          expectStatus(response, 401, `anonymous ${method} ${path}`);
+        }
+
+        for (const [label, query, expected] of [
+          ["no selector", "", 422],
+          ["today=false only", "?today=false", 422],
+          ["limit zero", "?limit=0", 422],
+          ["limit too large", "?limit=101", 422],
+          ["non-numeric limit", "?limit=abc", 422],
+          ["invalid saved flag", "?saved=yes", 422],
+          ["invalid source", "?source=weekly", 422],
+          ["invalid batch UUID", "?batchId=not-a-uuid", 422],
+          ["invalid outfit UUID", "?outfitId=not-a-uuid", 422],
+          ["missing batch", `?batchId=${randomUUID()}`, 404],
+          ["missing outfit", `?outfitId=${randomUUID()}`, 404],
+        ]) {
+          const response = await api(`/api/outfits${query}`, {
+            cookie: userC.cookie,
+          });
+          expectStatus(response, expected, `GET outfits rejects ${label}`);
+        }
+
+        for (const [method, path] of [
+          ["POST", "/api/outfits"],
+          ["PATCH", `/api/outfits/${randomUUID()}`],
+          ["POST", `/api/outfits/${randomUUID()}/feedback`],
+          ["POST", `/api/outfits/${randomUUID()}/pieces/top`],
+        ]) {
+          const response = await rawApi(path, {
+            method,
+            cookie: userC.cookie,
+            body: "{",
+          });
+          expectStatus(
+            response,
+            400,
+            `malformed JSON ${method} ${path}`
+          );
+        }
+
+        for (const [label, json] of [
+          ["missing source", {}],
+          ["invalid source", { source: "weekly" }],
+          ["custom without prompt", { source: "custom" }],
+          ["custom blank prompt", { source: "custom", prompt: "   " }],
+          [
+            "custom regenerate",
+            { source: "custom", prompt: "Dinner", regenerate: true },
+          ],
+          [
+            "unknown constraint",
+            {
+              source: "custom",
+              prompt: "Dinner",
+              constraints: { unexpected: true },
+            },
+          ],
+          ["negative offset", { source: "daily", offset: -1 }],
+          ["oversized offset", { source: "daily", offset: 51 }],
+        ]) {
+          const response = await api("/api/outfits", {
+            method: "POST",
+            cookie: userC.cookie,
+            json,
+          });
+          expectStatus(response, 422, `POST outfits rejects ${label}`);
+        }
+
+        for (const [label, json] of [
+          ["empty object", {}],
+          ["non-boolean isSaved", { isSaved: "yes" }],
+          ["invalid wornAt", { wornAt: "not-a-date" }],
+          ["markWorn false alone", { markWorn: false }],
+        ]) {
+          const response = await api(`/api/outfits/${randomUUID()}`, {
+            method: "PATCH",
+            cookie: userC.cookie,
+            json,
+          });
+          expectStatus(response, 422, `PATCH outfit rejects ${label}`);
+        }
+
+        const missingPatch = await api(`/api/outfits/${randomUUID()}`, {
+          method: "PATCH",
+          cookie: userC.cookie,
+          json: { isSaved: true },
+        });
+        expectStatus(missingPatch, 404, "PATCH missing outfit");
+        const badIdPatch = await api("/api/outfits/not-a-uuid", {
+          method: "PATCH",
+          cookie: userC.cookie,
+          json: { isSaved: true },
+        });
+        expectStatus(badIdPatch, 404, "PATCH non-UUID outfit");
+
+        const batches = await admin
+          .from("recommendation_batches")
+          .select("*")
+          .eq("user_id", userC.id);
+        equal(batches.data.length, 0, "invalid requests create no batches");
+        const outfits = await admin
+          .from("outfits")
+          .select("*")
+          .eq("user_id", userC.id);
+        equal(outfits.data.length, 0, "invalid requests create no outfits");
+      }
+    );
+
+    await t.test(
+      "daily ensure, regenerate, custom batches, signed views, and filters work",
+      async () => {
+        const firstDaily = await api("/api/outfits?today=true", {
+          cookie: userC.cookie,
+        });
+        expectStatus(firstDaily, 200, "GET today=true ensures daily batch");
+        state.firstDaily = firstDaily.data;
+        ok(
+          firstDaily.data.batch &&
+            typeof firstDaily.data.batch.id === "string",
+          "daily response includes batch"
+        );
+        equal(firstDaily.data.batch.source, "daily", "batch source is daily");
+        ok(
+          Array.isArray(firstDaily.data.outfits) &&
+            firstDaily.data.outfits.length >= 2,
+          "daily batch returns multiple outfits"
+        );
+        const dailyIds = firstDaily.data.outfits.map(
+          (view) => view.outfit.id
+        );
+        equal(
+          new Set(dailyIds).size,
+          dailyIds.length,
+          "outfit ids are unique"
+        );
+
+        for (const view of firstDaily.data.outfits) {
+          equal(view.outfit.batchId, firstDaily.data.batch.id);
+          equal(view.outfit.source, "daily");
+          equal(view.isSaved, false, "new outfits are unsaved");
+          equal(view.isWornToday, false, "new outfits are not worn");
+          equal(view.reaction, null, "new outfits have no reaction");
+          equal(view.isFullyAvailable, true, "new outfits are fully available");
+          ok(
+            Array.isArray(view.pieces) && view.pieces.length >= 3,
+            "outfit contains core pieces"
+          );
+          for (const piece of view.pieces) {
+            equal(piece.item.id, piece.row.itemId, "piece matches row");
+            equal(piece.row.outfitId, view.outfit.id, "piece belongs to outfit");
+            ok(
+              typeof piece.roleLabel === "string" &&
+                piece.roleLabel.length > 0,
+              "piece has role label"
+            );
+            ok(
+              typeof piece.item.imageUrl === "string" &&
+                piece.item.imageUrl.length > 0,
+              "piece has mapped image URL"
+            );
+          }
+          const bottom = view.pieces.find(
+            (piece) => piece.row.role === "bottom"
+          );
+          ok(bottom, "every outfit uses the only available bottom");
+          equal(bottom.item.id, ids.bottomA, "bottom is the seeded chinos");
+          expectSignedStorageUrl(
+            bottom.item.imageUrl,
+            "embedded bottom signed URL"
+          );
+          equal(bottom.item.imageAlt, "Charcoal chinos");
+        }
+
+        const dailyText = JSON.stringify(firstDaily.data);
+        expectNoPublicOrInlineMedia(dailyText, "daily outfits response");
+        ok(
+          !dailyText.includes('"storage_path"'),
+          "mapped outfit views omit raw storage paths"
+        );
+        ok(
+          !dailyText.includes('"item_images"'),
+          "mapped outfit views omit raw image rows"
+        );
+
+        const dbBatches = await admin
+          .from("recommendation_batches")
+          .select("*")
+          .eq("user_id", userC.id);
+        equal(dbBatches.data.length, 1, "one daily batch persisted");
+        equal(dbBatches.data[0].id, firstDaily.data.batch.id);
+        const dbOutfits = await admin
+          .from("outfits")
+          .select("*")
+          .eq("user_id", userC.id);
+        equal(
+          dbOutfits.data.length,
+          firstDaily.data.outfits.length,
+          "outfits persisted"
+        );
+        const dbItems = await admin
+          .from("outfit_items")
+          .select("*")
+          .eq("user_id", userC.id);
+        equal(
+          dbItems.data.length,
+          firstDaily.data.outfits.reduce(
+            (sum, view) => sum + view.pieces.length,
+            0
+          ),
+          "outfit items persisted"
+        );
+        const dbGenerated = await admin
+          .from("item_events")
+          .select("*")
+          .eq("user_id", userC.id)
+          .eq("type", "generated");
+        equal(
+          dbGenerated.data.length,
+          dbItems.data.length,
+          "generated events persisted per piece"
+        );
+
+        const secondDaily = await api("/api/outfits?today=true", {
+          cookie: userC.cookie,
+        });
+        expectStatus(secondDaily, 200, "repeat GET today=true");
+        equal(
+          secondDaily.data.batch.id,
+          firstDaily.data.batch.id,
+          "daily ensure reuses today's batch"
+        );
+        equal(
+          secondDaily.data.outfits
+            .map((view) => view.outfit.id)
+            .sort()
+            .join(","),
+          [...dailyIds].sort().join(","),
+          "daily lineup is stable"
+        );
+
+        const ensured = await api("/api/outfits", {
+          method: "POST",
+          cookie: userC.cookie,
+          json: { source: "daily" },
+        });
+        expectStatus(ensured, 201, "POST daily ensures today's batch");
+        equal(
+          ensured.data.batchId,
+          firstDaily.data.batch.id,
+          "POST daily returns existing batch"
+        );
+
+        const regenerated = await api("/api/outfits", {
+          method: "POST",
+          cookie: userC.cookie,
+          json: { source: "daily", regenerate: true },
+        });
+        expectStatus(regenerated, 201, "POST daily regenerate");
+        ok(
+          typeof regenerated.data.batchId === "string" &&
+            regenerated.data.batchId !== firstDaily.data.batch.id,
+          "regenerate appends a new batch"
+        );
+        const regeneratedBatch = await api(
+          `/api/outfits?batchId=${regenerated.data.batchId}`,
+          { cookie: userC.cookie }
+        );
+        expectStatus(regeneratedBatch, 200, "GET regenerated batch");
+        equal(regeneratedBatch.data.batch.id, regenerated.data.batchId);
+        equal(regeneratedBatch.data.batch.source, "daily");
+        ok(
+          regeneratedBatch.data.outfits.length >= 2,
+          "regenerated batch includes outfits"
+        );
+        equal(
+          regeneratedBatch.data.outfits.every(
+            (view) => view.outfit.batchId === regenerated.data.batchId
+          ),
+          true,
+          "regenerated outfits reference their batch"
+        );
+
+        const offsetBatch = await api("/api/outfits", {
+          method: "POST",
+          cookie: userC.cookie,
+          json: { source: "daily", offset: 1 },
+        });
+        expectStatus(offsetBatch, 201, "POST daily with explicit offset");
+        ok(
+          offsetBatch.data.batchId !== regenerated.data.batchId,
+          "explicit offset appends another batch"
+        );
+
+        const limited = await api(
+          `/api/outfits?batchId=${firstDaily.data.batch.id}&limit=2`,
+          { cookie: userC.cookie }
+        );
+        expectStatus(limited, 200, "GET batch with limit");
+        equal(
+          limited.data.outfits.length,
+          Math.min(2, firstDaily.data.outfits.length),
+          "batch limit is applied"
+        );
+
+        const sourceDaily = await api(
+          `/api/outfits?batchId=${firstDaily.data.batch.id}&source=daily`,
+          { cookie: userC.cookie }
+        );
+        expectStatus(sourceDaily, 200, "GET batch filtered by daily source");
+        equal(
+          sourceDaily.data.outfits.length,
+          firstDaily.data.outfits.length,
+          "daily source filter keeps daily outfits"
+        );
+        const sourceCustom = await api(
+          `/api/outfits?batchId=${firstDaily.data.batch.id}&source=custom`,
+          { cookie: userC.cookie }
+        );
+        expectStatus(sourceCustom, 200, "GET batch filtered by custom source");
+        equal(
+          sourceCustom.data.outfits.length,
+          0,
+          "custom source filter excludes daily outfits"
+        );
+
+        const byOutfit = await api(`/api/outfits?outfitId=${dailyIds[0]}`, {
+          cookie: userC.cookie,
+        });
+        expectStatus(byOutfit, 200, "GET outfit by id");
+        equal(byOutfit.data.batch.id, firstDaily.data.batch.id);
+        equal(
+          byOutfit.data.outfits
+            .map((view) => view.outfit.id)
+            .sort()
+            .join(","),
+          [...dailyIds].sort().join(","),
+          "outfit lookup returns the full batch lineup"
+        );
+
+        const custom = await api("/api/outfits", {
+          method: "POST",
+          cookie: userC.cookie,
+          json: {
+            source: "custom",
+            prompt: "Minimalist dinner, no denim",
+            constraints: {
+              occasion: "Dinner / Evening",
+              weatherContext: "Cool evening (54°F)",
+            },
+          },
+        });
+        expectStatus(custom, 201, "POST custom batch");
+        ok(
+          typeof custom.data.batchId === "string" &&
+            custom.data.batchId !== firstDaily.data.batch.id,
+          "custom batch is separate from daily"
+        );
+        const customBatch = await api(
+          `/api/outfits?batchId=${custom.data.batchId}`,
+          { cookie: userC.cookie }
+        );
+        expectStatus(customBatch, 200, "GET custom batch");
+        equal(customBatch.data.batch.source, "custom");
+        equal(customBatch.data.batch.prompt, "Minimalist dinner, no denim");
+        equal(
+          customBatch.data.batch.constraints.occasion,
+          "Dinner / Evening"
+        );
+        ok(
+          customBatch.data.outfits.length >= 1,
+          "custom batch returns outfits"
+        );
+        for (const view of customBatch.data.outfits) {
+          equal(view.outfit.source, "custom");
+          equal(view.outfit.occasion, "Dinner / Evening");
+          equal(view.outfit.weatherSummary, "Cool evening (54°F)");
+        }
+        const requests = await admin
+          .from("occasion_requests")
+          .select("*")
+          .eq("user_id", userC.id);
+        equal(requests.data.length, 1, "custom request row persisted");
+        equal(requests.data[0].prompt, "Minimalist dinner, no denim");
+
+        const crossBatch = await api(
+          `/api/outfits?batchId=${firstDaily.data.batch.id}`,
+          { cookie: userD.cookie }
+        );
+        expectStatus(crossBatch, 404, "D cannot read C's batch");
+        const crossOutfit = await api(
+          `/api/outfits?outfitId=${dailyIds[0]}`,
+          { cookie: userD.cookie }
+        );
+        expectStatus(crossOutfit, 404, "D cannot read C's outfit");
+        const crossToday = await api("/api/outfits?today=true", {
+          cookie: userD.cookie,
+        });
+        expectStatus(crossToday, 200, "D can ensure an empty daily batch");
+        equal(crossToday.data.batch.source, "daily");
+        equal(
+          crossToday.data.outfits.length,
+          0,
+          "empty closet produces an empty batch"
+        );
+        ok(
+          !JSON.stringify(crossToday.data).includes(ids.bottomA),
+          "D's response contains none of C's items"
+        );
+        const crossHistory = await api("/api/outfits?history=true", {
+          cookie: userD.cookie,
+        });
+        expectStatus(crossHistory, 200, "D history list");
+        equal(
+          crossHistory.data.outfits.length,
+          0,
+          "D history contains none of C's outfits"
+        );
+
+        state.targetView = firstDaily.data.outfits[0];
+        state.targetId = state.targetView.outfit.id;
+        state.secondView = firstDaily.data.outfits[1];
+        state.thirdView = firstDaily.data.outfits[2] ?? null;
+      }
+    );
+
+    await t.test(
+      "PATCH save/wear side effects are idempotent and keep feedback append-only",
+      async () => {
+        const targetId = state.targetId;
+        const targetView = state.targetView;
+        const itemIds = [
+          ...new Set(targetView.pieces.map((piece) => piece.item.id)),
+        ];
+
+        const crossPatch = await api(`/api/outfits/${targetId}`, {
+          method: "PATCH",
+          cookie: userD.cookie,
+          json: { isSaved: true },
+        });
+        expectStatus(crossPatch, 404, "D cannot patch C's outfit");
+        const untouched = await admin
+          .from("outfits")
+          .select("is_saved, worn_at")
+          .eq("id", targetId)
+          .single();
+        equal(untouched.data.is_saved, false, "cross-user PATCH left save state");
+        equal(untouched.data.worn_at, null, "cross-user PATCH left wear state");
+
+        const save = await api(`/api/outfits/${targetId}`, {
+          method: "PATCH",
+          cookie: userC.cookie,
+          json: { isSaved: true },
+        });
+        expectStatus(save, 200, "save outfit");
+        equal(save.data.success, true);
+        equal(save.data.isSaved, true);
+        equal(save.data.wornAt, null);
+        const saveFeedback = await admin
+          .from("outfit_feedback")
+          .select("*")
+          .eq("outfit_id", targetId)
+          .eq("type", "save");
+        equal(saveFeedback.data.length, 1, "saving appends one save feedback");
+
+        const repeatSave = await api(`/api/outfits/${targetId}`, {
+          method: "PATCH",
+          cookie: userC.cookie,
+          json: { isSaved: true },
+        });
+        expectStatus(repeatSave, 200, "repeat save");
+        equal(
+          (
+            await admin
+              .from("outfit_feedback")
+              .select("*")
+              .eq("outfit_id", targetId)
+              .eq("type", "save")
+          ).data.length,
+          1,
+          "repeat save does not duplicate feedback"
+        );
+
+        const savedList = await api("/api/outfits?saved=true", {
+          cookie: userC.cookie,
+        });
+        expectStatus(savedList, 200, "saved filter");
+        ok(
+          savedList.data.outfits.some((view) => view.outfit.id === targetId),
+          "saved filter includes saved outfit"
+        );
+        ok(
+          savedList.data.outfits.every((view) => view.isSaved === true),
+          "saved filter only returns saved outfits"
+        );
+        const historyAfterSave = await api("/api/outfits?history=true", {
+          cookie: userC.cookie,
+        });
+        expectStatus(historyAfterSave, 200, "history filter after save");
+        equal(
+          historyAfterSave.data.outfits.map((view) => view.outfit.id).join(","),
+          targetId,
+          "saved-only outfit appears in history"
+        );
+        const wornBeforeWear = await api("/api/outfits?worn=true", {
+          cookie: userC.cookie,
+        });
+        expectStatus(wornBeforeWear, 200, "worn filter before wear");
+        equal(
+          wornBeforeWear.data.outfits.length,
+          0,
+          "saved-only outfit is not in worn history"
+        );
+
+        const beforeItems = await admin
+          .from("wardrobe_items")
+          .select("id, wear_count, last_worn_at")
+          .in("id", itemIds);
+        equal(
+          beforeItems.data.length,
+          itemIds.length,
+          "all piece rows readable"
+        );
+        const beforeWornEvents = await admin
+          .from("item_events")
+          .select("*")
+          .eq("outfit_id", targetId)
+          .eq("type", "worn");
+        const beforeWornFeedback = await admin
+          .from("outfit_feedback")
+          .select("*")
+          .eq("outfit_id", targetId)
+          .eq("type", "worn");
+
+        const wear = await api(`/api/outfits/${targetId}`, {
+          method: "PATCH",
+          cookie: userC.cookie,
+          json: { markWorn: true },
+        });
+        expectStatus(wear, 200, "markWorn");
+        ok(
+          typeof wear.data.wornAt === "string" &&
+            Number.isFinite(Date.parse(wear.data.wornAt)),
+          "markWorn returns a timestamp"
+        );
+        equal(wear.data.isSaved, true, "wear preserves saved state");
+
+        const afterItems = await admin
+          .from("wardrobe_items")
+          .select("id, wear_count, last_worn_at")
+          .in("id", itemIds);
+        for (const before of beforeItems.data) {
+          const after = afterItems.data.find((row) => row.id === before.id);
+          ok(after, `item ${before.id} still exists`);
+          equal(
+            after.wear_count,
+            before.wear_count + 1,
+            "wear increments each piece once"
+          );
+          sameInstant(after.last_worn_at, wear.data.wornAt, "wear stamps last_worn_at");
+        }
+        const afterWornEvents = await admin
+          .from("item_events")
+          .select("*")
+          .eq("outfit_id", targetId)
+          .eq("type", "worn");
+        equal(
+          afterWornEvents.data.length,
+          beforeWornEvents.data.length + itemIds.length,
+          "wear appends one worn event per piece"
+        );
+        for (const itemId of itemIds) {
+          ok(
+            afterWornEvents.data.some(
+              (event) =>
+                event.item_id === itemId &&
+                event.type === "worn" &&
+                event.outfit_id === targetId
+            ),
+            "worn event exists for each piece"
+          );
+        }
+        const afterWornFeedback = await admin
+          .from("outfit_feedback")
+          .select("*")
+          .eq("outfit_id", targetId)
+          .eq("type", "worn");
+        equal(
+          afterWornFeedback.data.length,
+          beforeWornFeedback.data.length + 1,
+          "wear appends one worn feedback"
+        );
+        const wornOutfit = await admin
+          .from("outfits")
+          .select("worn_at, is_saved")
+          .eq("id", targetId)
+          .single();
+        sameInstant(wornOutfit.data.worn_at, wear.data.wornAt);
+        equal(wornOutfit.data.is_saved, true);
+
+        const wornResponse = await api(`/api/outfits?outfitId=${targetId}`, {
+          cookie: userC.cookie,
+        });
+        expectStatus(wornResponse, 200, "GET worn outfit");
+        const wornTarget = wornResponse.data.outfits.find(
+          (view) => view.outfit.id === targetId
+        );
+        ok(wornTarget, "worn outfit returned");
+        equal(wornTarget.isWornToday, true, "isWornToday mapped");
+        sameInstant(wornTarget.outfit.wornAt, wear.data.wornAt, "wornAt mapped");
+        state.wornAt = wear.data.wornAt;
+        const wornList = await api("/api/outfits?worn=true", {
+          cookie: userC.cookie,
+        });
+        expectStatus(wornList, 200, "worn filter after wear");
+        ok(
+          wornList.data.outfits.some((view) => view.outfit.id === targetId),
+          "worn filter includes worn outfit"
+        );
+
+        const wearAgain = await api(`/api/outfits/${targetId}`, {
+          method: "PATCH",
+          cookie: userC.cookie,
+          json: { markWorn: true },
+        });
+        expectStatus(wearAgain, 200, "repeat markWorn same day");
+        sameInstant(
+          wearAgain.data.wornAt,
+          wear.data.wornAt,
+          "same-day markWorn keeps timestamp"
+        );
+        const afterRepeatItems = await admin
+          .from("wardrobe_items")
+          .select("id, wear_count, last_worn_at")
+          .in("id", itemIds);
+        for (const before of beforeItems.data) {
+          const after = afterRepeatItems.data.find((row) => row.id === before.id);
+          ok(after, "item remains after repeat wear");
+          equal(
+            after.wear_count,
+            before.wear_count + 1,
+            "repeat markWorn does not double count"
+          );
+        }
+        equal(
+          (
+            await admin
+              .from("item_events")
+              .select("*")
+              .eq("outfit_id", targetId)
+              .eq("type", "worn")
+          ).data.length,
+          beforeWornEvents.data.length + itemIds.length,
+          "repeat markWorn appends no events"
+        );
+        equal(
+          (
+            await admin
+              .from("outfit_feedback")
+              .select("*")
+              .eq("outfit_id", targetId)
+              .eq("type", "worn")
+          ).data.length,
+          beforeWornFeedback.data.length + 1,
+          "repeat markWorn appends no feedback"
+        );
+
+        const noon = new Date(wear.data.wornAt);
+        noon.setHours(12, 0, 0, 0);
+        let adjusted = noon.toISOString();
+        if (adjusted === wear.data.wornAt) {
+          adjusted = new Date(noon.getTime() + 1000).toISOString();
+        }
+        const adjust = await api(`/api/outfits/${targetId}`, {
+          method: "PATCH",
+          cookie: userC.cookie,
+          json: { wornAt: adjusted },
+        });
+        expectStatus(adjust, 200, "adjust wornAt within the same day");
+        sameInstant(adjust.data.wornAt, adjusted, "same-day adjustment updates time");
+        const afterAdjustItems = await admin
+          .from("wardrobe_items")
+          .select("id, wear_count")
+          .in("id", itemIds);
+        for (const before of beforeItems.data) {
+          const after = afterAdjustItems.data.find((row) => row.id === before.id);
+          ok(after, "item remains after adjustment");
+          equal(
+            after.wear_count,
+            before.wear_count + 1,
+            "same-day adjustment does not increment wear counts"
+          );
+        }
+        equal(
+          (
+            await admin
+              .from("item_events")
+              .select("*")
+              .eq("outfit_id", targetId)
+              .eq("type", "worn")
+          ).data.length,
+          beforeWornEvents.data.length + itemIds.length,
+          "same-day adjustment appends no events"
+        );
+
+        const secondId = state.secondView.outfit.id;
+        const secondItemIds = [
+          ...new Set(state.secondView.pieces.map((piece) => piece.item.id)),
+        ];
+        const oldDate = new Date(Date.now() - 3 * 86_400_000);
+        oldDate.setHours(12, 0, 0, 0);
+        const oldIso = oldDate.toISOString();
+        const explicitWear = await api(`/api/outfits/${secondId}`, {
+          method: "PATCH",
+          cookie: userC.cookie,
+          json: { wornAt: oldIso },
+        });
+        expectStatus(explicitWear, 200, "set explicit past wornAt");
+        sameInstant(explicitWear.data.wornAt, oldIso);
+        equal(
+          (
+            await admin
+              .from("item_events")
+              .select("*")
+              .eq("outfit_id", secondId)
+              .eq("type", "worn")
+          ).data.length,
+          secondItemIds.length,
+          "explicit past wear appends worn events"
+        );
+        const clearSecond = await api(`/api/outfits/${secondId}`, {
+          method: "PATCH",
+          cookie: userC.cookie,
+          json: { wornAt: null },
+        });
+        expectStatus(clearSecond, 200, "clear wornAt");
+        equal(clearSecond.data.wornAt, null, "wornAt cleared in response");
+        equal(
+          (
+            await admin
+              .from("outfits")
+              .select("worn_at")
+              .eq("id", secondId)
+              .single()
+          ).data.worn_at,
+          null,
+          "wornAt cleared in database"
+        );
+        equal(
+          (
+            await admin
+              .from("item_events")
+              .select("*")
+              .eq("outfit_id", secondId)
+              .eq("type", "worn")
+          ).data.length,
+          secondItemIds.length,
+          "clearing wornAt keeps wear history"
+        );
+
+        const thirdView = state.thirdView;
+        let thirdId = null;
+        if (thirdView) {
+          thirdId = thirdView.outfit.id;
+          const olderIso = new Date(
+            Date.now() - 5 * 86_400_000
+          ).toISOString();
+          const thirdWear = await api(`/api/outfits/${thirdId}`, {
+            method: "PATCH",
+            cookie: userC.cookie,
+            json: { wornAt: olderIso },
+          });
+          expectStatus(thirdWear, 200, "mark third outfit worn in the past");
+        }
+
+        const historyList = await api("/api/outfits?history=true", {
+          cookie: userC.cookie,
+        });
+        expectStatus(historyList, 200, "history list after wears");
+        const historyIds = historyList.data.outfits.map(
+          (view) => view.outfit.id
+        );
+        ok(historyIds.includes(targetId), "history includes worn+saved target");
+        ok(!historyIds.includes(secondId), "cleared unsaved outfit leaves history");
+        if (thirdId) {
+          ok(historyIds.includes(thirdId), "history includes third worn outfit");
+        }
+        equal(
+          historyList.data.outfits.every(
+            (view) => view.isSaved || view.outfit.wornAt !== null
+          ),
+          true,
+          "history only contains saved or worn outfits"
+        );
+        equal(
+          historyIds[0],
+          targetId,
+          "history sorts the most recently worn outfit first"
+        );
+
+        const historyLimited = await api(
+          "/api/outfits?history=true&limit=1",
+          { cookie: userC.cookie }
+        );
+        expectStatus(historyLimited, 200, "limited history");
+        equal(historyLimited.data.outfits.length, 1, "history limit applies");
+        equal(
+          historyLimited.data.outfits[0].outfit.id,
+          targetId,
+          "limited history keeps the newest activity"
+        );
+
+        const wornLimited = await api("/api/outfits?worn=true&limit=2", {
+          cookie: userC.cookie,
+        });
+        expectStatus(wornLimited, 200, "limited worn history");
+        equal(
+          wornLimited.data.outfits.length,
+          thirdId ? 2 : 1,
+          "worn limit applies"
+        );
+        equal(wornLimited.data.outfits[0].outfit.id, targetId);
+        if (thirdId) {
+          equal(wornLimited.data.outfits[1].outfit.id, thirdId);
+        }
+
+        const unsave = await api(`/api/outfits/${targetId}`, {
+          method: "PATCH",
+          cookie: userC.cookie,
+          json: { isSaved: false },
+        });
+        expectStatus(unsave, 200, "unsave outfit");
+        equal(unsave.data.isSaved, false, "unsave clears saved state");
+        const repeatUnsave = await api(`/api/outfits/${targetId}`, {
+          method: "PATCH",
+          cookie: userC.cookie,
+          json: { isSaved: false },
+        });
+        expectStatus(repeatUnsave, 200, "repeat unsave");
+        equal(repeatUnsave.data.isSaved, false);
+        equal(
+          (
+            await admin
+              .from("outfit_feedback")
+              .select("*")
+              .eq("outfit_id", targetId)
+              .eq("type", "save")
+          ).data.length,
+          1,
+          "unsave keeps append-only save feedback"
+        );
+        const savedAfterUnsave = await api("/api/outfits?saved=true", {
+          cookie: userC.cookie,
+        });
+        expectStatus(savedAfterUnsave, 200, "saved filter after unsave");
+        ok(
+          !savedAfterUnsave.data.outfits.some(
+            (view) => view.outfit.id === targetId
+          ),
+          "unsaved outfit leaves saved filter"
+        );
+        const historyAfterUnsave = await api("/api/outfits?history=true", {
+          cookie: userC.cookie,
+        });
+        expectStatus(historyAfterUnsave, 200, "history after unsave");
+        ok(
+          historyAfterUnsave.data.outfits.some(
+            (view) => view.outfit.id === targetId
+          ),
+          "worn target stays in history after unsave"
+        );
+      }
+    );
+
+    await t.test(
+      "feedback appends reactions, clears only reactions, and isolates users",
+      async () => {
+        const targetId = state.targetId;
+        const before = await admin
+          .from("outfit_feedback")
+          .select("*")
+          .eq("outfit_id", targetId);
+
+        const like = await api(`/api/outfits/${targetId}/feedback`, {
+          method: "POST",
+          cookie: userC.cookie,
+          json: { type: "like", note: "  Great look  " },
+        });
+        expectStatus(like, 201, "POST like feedback");
+        equal(like.data.feedback.type, "like");
+        equal(like.data.feedback.note, "Great look", "feedback note trimmed");
+        equal(like.data.feedback.outfit_id, targetId);
+        equal(like.data.feedback.user_id, userC.id);
+        ok(
+          typeof like.data.feedback.id === "string" &&
+            like.data.feedback.id.length > 0,
+          "feedback id returned"
+        );
+        equal(await reactionFor(targetId), "like", "like mapped to reaction");
+
+        const dislike = await api(`/api/outfits/${targetId}/feedback`, {
+          method: "POST",
+          cookie: userC.cookie,
+          json: { type: "dislike" },
+        });
+        expectStatus(dislike, 201, "POST dislike feedback");
+        equal(dislike.data.feedback.note, null, "missing note stored as null");
+        equal(
+          await reactionFor(targetId),
+          "dislike",
+          "latest reaction wins"
+        );
+
+        const blankNote = await api(`/api/outfits/${targetId}/feedback`, {
+          method: "POST",
+          cookie: userC.cookie,
+          json: { type: "like", note: "   " },
+        });
+        expectStatus(blankNote, 201, "POST like with blank note");
+        equal(blankNote.data.feedback.note, null, "blank note normalized");
+        equal(await reactionFor(targetId), "like", "reaction updates to like");
+
+        const cleared = await api(
+          `/api/outfits/${targetId}/feedback?type=like`,
+          { method: "DELETE", cookie: userC.cookie }
+        );
+        expectStatus(cleared, 200, "DELETE like reaction");
+        equal(cleared.data.success, true);
+        equal(
+          await reactionFor(targetId),
+          null,
+          "clearing reactions clears mapped reaction"
+        );
+        const remaining = await admin
+          .from("outfit_feedback")
+          .select("*")
+          .eq("outfit_id", targetId);
+        equal(
+          remaining.data.some((row) => row.type === "like" || row.type === "dislike"),
+          false,
+          "like/dislike rows removed"
+        );
+        equal(
+          remaining.data.some((row) => row.type === "save" || row.type === "worn"),
+          true,
+          "save/worn feedback preserved when clearing reactions"
+        );
+        equal(
+          remaining.data.length,
+          before.data.length,
+          "clearing reactions leaves pre-existing feedback intact"
+        );
+
+        for (const [label, method, path, json, expected] of [
+          [
+            "invalid type",
+            "POST",
+            `/api/outfits/${targetId}/feedback`,
+            { type: "love" },
+            422,
+          ],
+          [
+            "note too long",
+            "POST",
+            `/api/outfits/${targetId}/feedback`,
+            { type: "like", note: "x".repeat(1001) },
+            422,
+          ],
+          [
+            "missing outfit",
+            "POST",
+            `/api/outfits/${randomUUID()}/feedback`,
+            { type: "like" },
+            404,
+          ],
+          [
+            "bad outfit id",
+            "POST",
+            "/api/outfits/not-a-uuid/feedback",
+            { type: "like" },
+            404,
+          ],
+          [
+            "clear non-reaction",
+            "DELETE",
+            `/api/outfits/${targetId}/feedback?type=save`,
+            undefined,
+            422,
+          ],
+          [
+            "clear missing type",
+            "DELETE",
+            `/api/outfits/${targetId}/feedback`,
+            undefined,
+            422,
+          ],
+          [
+            "clear missing outfit",
+            "DELETE",
+            `/api/outfits/${randomUUID()}/feedback?type=like`,
+            undefined,
+            404,
+          ],
+          [
+            "clear bad outfit id",
+            "DELETE",
+            "/api/outfits/not-a-uuid/feedback?type=like",
+            undefined,
+            404,
+          ],
+        ]) {
+          const response = await api(path, {
+            method,
+            cookie: userC.cookie,
+            json,
+          });
+          expectStatus(response, expected, `feedback rejects ${label}`);
+        }
+
+        const crossFeedback = await api(
+          `/api/outfits/${targetId}/feedback`,
+          {
+            method: "POST",
+            cookie: userD.cookie,
+            json: { type: "like" },
+          }
+        );
+        expectStatus(crossFeedback, 404, "D cannot add feedback to C's outfit");
+        const crossClear = await api(
+          `/api/outfits/${targetId}/feedback?type=like`,
+          { method: "DELETE", cookie: userD.cookie }
+        );
+        expectStatus(crossClear, 404, "D cannot clear C's reactions");
+        const after = await admin
+          .from("outfit_feedback")
+          .select("*")
+          .eq("outfit_id", targetId);
+        equal(
+          after.data.length,
+          remaining.data.length,
+          "invalid and cross-user feedback attempts add no rows"
+        );
+      }
+    );
+
+    await t.test(
+      "piece replacement validates ownership, is idempotent, and logs events",
+      async () => {
+        const targetId = state.targetId;
+        const targetView = state.targetView;
+        const currentTop = targetView.pieces.find(
+          (piece) => piece.row.role === "top"
+        );
+        ok(currentTop, "target outfit has a top slot");
+        const currentTopId = currentTop.item.id;
+
+        const closet = await api(
+          "/api/closet?category=tops&availability=available",
+          { cookie: userC.cookie }
+        );
+        expectStatus(closet, 200, "list available tops");
+        const availableTops = closet.data.items;
+        equal(availableTops.length, 3, "three available tops exist");
+        const altTop = availableTops.find((item) => item.id !== currentTopId);
+        ok(altTop, "alternative top exists");
+
+        const beforeReplaceFeedback = (
+          await admin
+            .from("outfit_feedback")
+            .select("*")
+            .eq("outfit_id", targetId)
+            .eq("type", "replace_request")
+        ).data;
+        const beforeEvents = (
+          await admin
+            .from("item_events")
+            .select("*")
+            .eq("outfit_id", targetId)
+        ).data;
+        const beforeSlot = await admin
+          .from("outfit_items")
+          .select("id, item_id")
+          .eq("outfit_id", targetId)
+          .eq("role", "top")
+          .single();
+        equal(beforeSlot.data.item_id, currentTopId, "slot starts on top A");
+
+        for (const [label, outfitId, role, json, expected] of [
+          ["bad role", targetId, "hat", { itemId: altTop.id }, 422],
+          [
+            "bad item uuid",
+            targetId,
+            "top",
+            { itemId: "not-a-uuid" },
+            422,
+          ],
+          ["missing item", targetId, "top", {}, 422],
+          ["wrong category", targetId, "top", { itemId: ids.bottomA }, 422],
+          ["unavailable item", targetId, "top", { itemId: ids.laundry }, 422],
+          [
+            "unknown item",
+            targetId,
+            "top",
+            { itemId: randomUUID() },
+            422,
+          ],
+          [
+            "missing slot",
+            targetId,
+            "base_layer",
+            { itemId: altTop.id },
+            404,
+          ],
+          [
+            "missing outfit",
+            randomUUID(),
+            "top",
+            { itemId: altTop.id },
+            404,
+          ],
+          [
+            "bad outfit id",
+            "not-a-uuid",
+            "top",
+            { itemId: altTop.id },
+            404,
+          ],
+        ]) {
+          const response = await api(
+            `/api/outfits/${outfitId}/pieces/${role}`,
+            { method: "POST", cookie: userC.cookie, json }
+          );
+          expectStatus(response, expected, `replace piece rejects ${label}`);
+        }
+
+        const crossReplace = await api(
+          `/api/outfits/${targetId}/pieces/top`,
+          {
+            method: "POST",
+            cookie: userD.cookie,
+            json: { itemId: altTop.id },
+          }
+        );
+        expectStatus(crossReplace, 404, "D cannot replace C's piece");
+        const crossReplaceOwn = await api(
+          `/api/outfits/${targetId}/pieces/top`,
+          {
+            method: "POST",
+            cookie: userD.cookie,
+            json: { itemId: ids.topB },
+          }
+        );
+        expectStatus(
+          crossReplaceOwn,
+          404,
+          "D cannot use C's item in a replacement"
+        );
+
+        equal(
+          (
+            await admin
+              .from("outfit_items")
+              .select("item_id")
+              .eq("outfit_id", targetId)
+              .eq("role", "top")
+              .single()
+          ).data.item_id,
+          currentTopId,
+          "failed replacements leave the slot unchanged"
+        );
+        equal(
+          (
+            await admin
+              .from("outfit_feedback")
+              .select("*")
+              .eq("outfit_id", targetId)
+              .eq("type", "replace_request")
+          ).data.length,
+          beforeReplaceFeedback.length,
+          "failed replacements log no feedback"
+        );
+        equal(
+          (
+            await admin
+              .from("item_events")
+              .select("*")
+              .eq("outfit_id", targetId)
+          ).data.length,
+          beforeEvents.length,
+          "failed replacements log no events"
+        );
+
+        const replaced = await api(
+          `/api/outfits/${targetId}/pieces/top`,
+          {
+            method: "POST",
+            cookie: userC.cookie,
+            json: { itemId: altTop.id },
+          }
+        );
+        expectStatus(replaced, 200, "replace top piece");
+        equal(replaced.data.success, true);
+
+        const afterViewResponse = await api(
+          `/api/outfits?outfitId=${targetId}`,
+          { cookie: userC.cookie }
+        );
+        expectStatus(afterViewResponse, 200, "GET outfit after replacement");
+        const afterView = afterViewResponse.data.outfits.find(
+          (view) => view.outfit.id === targetId
+        );
+        ok(afterView, "replaced outfit returned");
+        equal(
+          afterView.pieces.length,
+          targetView.pieces.length,
+          "piece count unchanged"
+        );
+        const newTop = afterView.pieces.find(
+          (piece) => piece.row.role === "top"
+        );
+        equal(newTop.item.id, altTop.id, "top piece swapped in API view");
+        equal(newTop.item.name, altTop.name);
+        for (const oldPiece of targetView.pieces.filter(
+          (piece) => piece.row.role !== "top"
+        )) {
+          const retained = afterView.pieces.find(
+            (piece) => piece.row.role === oldPiece.row.role
+          );
+          ok(retained, `piece role ${oldPiece.row.role} retained`);
+          equal(
+            retained.item.id,
+            oldPiece.item.id,
+            "other pieces stay unchanged"
+          );
+        }
+        const afterBottom = afterView.pieces.find(
+          (piece) => piece.row.role === "bottom"
+        );
+        expectSignedStorageUrl(
+          afterBottom.item.imageUrl,
+          "signed bottom remains after swap"
+        );
+        expectNoPublicOrInlineMedia(
+          JSON.stringify(afterViewResponse.data),
+          "outfit after replacement"
+        );
+
+        const afterReplaceFeedback = (
+          await admin
+            .from("outfit_feedback")
+            .select("*")
+            .eq("outfit_id", targetId)
+            .eq("type", "replace_request")
+        ).data;
+        equal(
+          afterReplaceFeedback.length,
+          beforeReplaceFeedback.length + 1,
+          "replacement logs one replace_request feedback"
+        );
+        equal(
+          afterReplaceFeedback.some(
+            (row) => row.note === `Replaced top with ${altTop.name}.`
+          ),
+          true,
+          "replacement feedback note names the new piece"
+        );
+        const afterEvents = (
+          await admin
+            .from("item_events")
+            .select("*")
+            .eq("outfit_id", targetId)
+        ).data;
+        equal(
+          afterEvents.length,
+          beforeEvents.length + 2,
+          "replacement logs rejected and selected events"
+        );
+        equal(
+          afterEvents.filter(
+            (event) =>
+              event.type === "rejected" && event.item_id === currentTopId
+          ).length,
+          1,
+          "one rejected event for the old top"
+        );
+        equal(
+          afterEvents.filter(
+            (event) =>
+              event.type === "selected" && event.item_id === altTop.id
+          ).length,
+          1,
+          "one selected event for the new top"
+        );
+
+        const sameAgain = await api(
+          `/api/outfits/${targetId}/pieces/top`,
+          {
+            method: "POST",
+            cookie: userC.cookie,
+            json: { itemId: altTop.id },
+          }
+        );
+        expectStatus(sameAgain, 200, "same-item replacement is a no-op");
+        equal(sameAgain.data.success, true);
+        equal(
+          (
+            await admin
+              .from("outfit_feedback")
+              .select("*")
+              .eq("outfit_id", targetId)
+              .eq("type", "replace_request")
+          ).data.length,
+          beforeReplaceFeedback.length + 1,
+          "same-item replacement logs no feedback"
+        );
+        equal(
+          (
+            await admin
+              .from("item_events")
+              .select("*")
+              .eq("outfit_id", targetId)
+          ).data.length,
+          beforeEvents.length + 2,
+          "same-item replacement logs no events"
+        );
+      }
+    );
   } finally {
     for (const id of createdIds) {
       await forceCleanupUser(id);

@@ -22,28 +22,29 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Modal } from "@/components/ui/modal";
-import { useMockDatabase } from "@/data/hooks";
-import { outfitsRepository } from "@/features/outfits/repository";
 import {
-  getAlternativeItems,
-  getOutfitsForBatch,
-  getTodaysOutfits,
-  type OutfitView,
+  mapClosetItem,
+  type ClosetItemRow,
+} from "@/features/closet/live-mappers";
+import type {
+  OutfitReaction,
+  OutfitView,
 } from "@/features/outfits/selectors";
-import { ROLE_LABELS, STATUS_META } from "@/lib/catalog";
-import { formatShortDate } from "@/lib/dates";
+import { ROLE_LABELS, STATUS_META, ROLE_TO_CATEGORIES } from "@/lib/catalog";
+import { formatShortDate, parseLocalDateKey } from "@/lib/dates";
 import { cn, shouldBypassImageOptimization } from "@/lib/utils";
 import {
   OUTFIT_ROLES,
   type OutfitRole,
+  type RecommendationBatch,
   type WardrobeItem,
 } from "@/types/domain";
 
 function piecesGridClass(count: number): string {
-  if (count >= 4) return "lg:grid-cols-4";
-  if (count === 3) return "lg:grid-cols-3";
-  if (count === 2) return "lg:grid-cols-2";
-  return "lg:grid-cols-1";
+  if (count >= 4) return "md:grid-cols-4";
+  if (count === 3) return "md:grid-cols-3";
+  if (count === 2) return "md:grid-cols-2";
+  return "md:grid-cols-1";
 }
 
 function AlternativeRow({
@@ -87,77 +88,226 @@ function AlternativeRow({
   );
 }
 
+function OutfitsLoadingSkeleton() {
+  return (
+    <div
+      aria-busy="true"
+      className="mx-auto flex w-full max-w-6xl flex-col gap-6 px-4 pb-28 pt-6 sm:px-6 lg:gap-7 lg:px-8 lg:py-9 lg:pb-12"
+    >
+      <div className="flex flex-col gap-2">
+        <div className="h-4 w-56 animate-pulse rounded-[4px] bg-surface-container" />
+        <div className="h-8 w-80 max-w-full animate-pulse rounded-[8px] bg-surface-container" />
+      </div>
+      <div className="flex gap-2">
+        <div className="h-8 w-56 animate-pulse rounded-full bg-surface-container" />
+        <div className="h-8 w-48 animate-pulse rounded-full bg-surface-container" />
+      </div>
+      <div className="h-[420px] w-full animate-pulse rounded-[16px] border border-outline-variant bg-surface-container-lowest" />
+    </div>
+  );
+}
+
 export function OutfitsView() {
-  const db = useMockDatabase();
   const router = useRouter();
   const searchParams = useSearchParams();
   const now = new Date();
+  const batchParam = searchParams.get("batch");
+  const outfitParam = searchParams.get("outfit");
+  const queryKey = `${batchParam ?? ""}|${outfitParam ?? ""}`;
 
-  const [activeIndex, setActiveIndex] = useState(() => {
-    const outfitId = searchParams.get("outfit");
-    if (!outfitId) return 0;
-    const outfit = db.outfits.find((candidate) => candidate.id === outfitId);
-    const batchId =
-      searchParams.get("batch") ?? outfit?.batchId ?? null;
-    if (!batchId) return 0;
-    const index = getOutfitsForBatch(db, batchId).findIndex(
-      (candidate) => candidate.outfit.id === outfitId
-    );
-    return index >= 0 ? index : 0;
-  });
+  const [outfits, setOutfits] = useState<OutfitView[]>([]);
+  const [batch, setBatch] = useState<RecommendationBatch | null>(null);
+  const [loadedKey, setLoadedKey] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [activeIndex, setActiveIndex] = useState(0);
   const [batchNotice, setBatchNotice] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [refreshKey, setRefreshKey] = useState(0);
   const [replaceRole, setReplaceRole] = useState<OutfitRole | null>(() => {
     const swapParam = searchParams.get("swap");
     return swapParam && (OUTFIT_ROLES as readonly string[]).includes(swapParam)
       ? (swapParam as OutfitRole)
       : null;
   });
+  const [alternatives, setAlternatives] = useState<WardrobeItem[]>([]);
+  const [alternativesLoading, setAlternativesLoading] = useState(() =>
+    Boolean(searchParams.get("swap"))
+  );
+  const [alternativesError, setAlternativesError] = useState<string | null>(
+    null
+  );
+  const [replaceError, setReplaceError] = useState<string | null>(null);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const preserveIndexRef = useRef(false);
+
+  const loading = loadedKey !== queryKey;
 
   useEffect(() => {
-    outfitsRepository.ensureDailyBatch();
-  }, []);
+    let cancelled = false;
+    const url = batchParam
+      ? `/api/outfits?batchId=${encodeURIComponent(batchParam)}`
+      : outfitParam
+        ? `/api/outfits?outfitId=${encodeURIComponent(outfitParam)}`
+        : "/api/outfits?today=true";
 
-  const requestedOutfitId = searchParams.get("outfit");
-  const requestedOutfit = requestedOutfitId
-    ? db.outfits.find((outfit) => outfit.id === requestedOutfitId) ?? null
-    : null;
-  const requestedBatchId =
-    searchParams.get("batch") ?? requestedOutfit?.batchId ?? null;
-  const requestedBatch = requestedBatchId
-    ? db.recommendationBatches.find((batch) => batch.id === requestedBatchId) ??
-      null
-    : null;
-  const daily = getTodaysOutfits(db, now);
-  const outfits =
-    requestedBatch
-      ? getOutfitsForBatch(db, requestedBatch.id, now)
-      : (daily?.outfits ?? []);
-  const activeBatch = requestedBatch ?? daily?.batch ?? null;
-  const isCustomBatch = activeBatch?.source === "custom";
+    async function load() {
+      try {
+        const response = await fetch(url, {
+          headers: { Accept: "application/json" },
+        });
+        const data = (await response.json().catch(() => null)) as {
+          batch?: RecommendationBatch | null;
+          outfits?: OutfitView[];
+          error?: unknown;
+        } | null;
+        if (cancelled) return;
+        if (!response.ok || !data || !Array.isArray(data.outfits)) {
+          setLoadError(
+            typeof data?.error === "string"
+              ? data.error
+              : "We couldn't load outfits right now."
+          );
+          setOutfits([]);
+          setBatch(null);
+          setLoadedKey(queryKey);
+          return;
+        }
+        const nextOutfits = data.outfits;
+        setLoadError(null);
+        setOutfits(nextOutfits);
+        setBatch(data.batch ?? null);
+        if (outfitParam) {
+          const index = nextOutfits.findIndex(
+            (view) => view.outfit.id === outfitParam
+          );
+          setActiveIndex(index >= 0 ? index : 0);
+        } else if (!preserveIndexRef.current) {
+          setActiveIndex(0);
+        }
+        preserveIndexRef.current = false;
+        setLoadedKey(queryKey);
+      } catch {
+        if (cancelled) return;
+        setLoadError(
+          "We couldn't load outfits right now. Check your connection and try again."
+        );
+        setOutfits([]);
+        setBatch(null);
+        setLoadedKey(queryKey);
+      }
+    }
+
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, [batchParam, outfitParam, queryKey, refreshKey]);
 
   const safeIndex =
     outfits.length === 0 ? 0 : Math.min(activeIndex, outfits.length - 1);
   const activeView: OutfitView | null = outfits[safeIndex] ?? null;
+  const isCustomBatch = batch?.source === "custom";
+  const batchDate = batch ? parseLocalDateKey(batch.localDate) : now;
 
   const replaceTarget =
     replaceRole && activeView
       ? (activeView.pieces.find((piece) => piece.row.role === replaceRole) ??
         null)
       : null;
-  const alternatives = replaceTarget
-    ? getAlternativeItems(db, replaceTarget.row.role, replaceTarget.row.itemId)
-    : [];
+  const replaceTargetItemId = replaceTarget?.row.itemId ?? null;
 
-  const handleRegenerate = () => {
-    const batchId = outfitsRepository.regenerateDailyBatch();
-    setActiveIndex(0);
-    setReplaceRole(null);
-    setBatchNotice(
-      batchId
-        ? "Fresh batch generated — a new line-up of combinations is ready."
-        : null
-    );
+  useEffect(() => {
+    if (!replaceRole || !replaceTargetItemId) return;
+    let cancelled = false;
+    const role = replaceRole;
+
+    async function loadAlternatives() {
+      try {
+        const response = await fetch("/api/closet?availability=available", {
+          headers: { Accept: "application/json" },
+        });
+        const data = (await response.json().catch(() => null)) as {
+          items?: unknown[];
+          error?: unknown;
+        } | null;
+        if (cancelled) return;
+        if (!response.ok || !data || !Array.isArray(data.items)) {
+          setAlternatives([]);
+          setAlternativesError(
+            "We couldn't load replacement pieces right now."
+          );
+          setAlternativesLoading(false);
+          return;
+        }
+        const allowed = ROLE_TO_CATEGORIES[role];
+        const mapped = data.items
+          .map((row) => mapClosetItem(row as ClosetItemRow))
+          .filter(
+            (item) =>
+              item.id !== replaceTargetItemId &&
+              item.status === "available" &&
+              allowed.includes(item.category)
+          )
+          .sort(
+            (a, b) =>
+              a.wearCount - b.wearCount || a.name.localeCompare(b.name)
+          );
+        setAlternatives(mapped);
+        setAlternativesError(null);
+        setAlternativesLoading(false);
+      } catch {
+        if (cancelled) return;
+        setAlternatives([]);
+        setAlternativesError(
+          "We couldn't load replacement pieces right now."
+        );
+        setAlternativesLoading(false);
+      }
+    }
+
+    void loadAlternatives();
+    return () => {
+      cancelled = true;
+    };
+  }, [replaceRole, replaceTargetItemId]);
+
+  const refresh = () => setRefreshKey((key) => key + 1);
+
+  const handleRegenerate = async () => {
+    if (busyAction) return;
+    setBusyAction("regenerate");
+    setActionError(null);
+    try {
+      const response = await fetch("/api/outfits", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ source: "daily", regenerate: true }),
+      });
+      const data = (await response.json().catch(() => null)) as {
+        batchId?: unknown;
+        error?: unknown;
+      } | null;
+      if (!response.ok || typeof data?.batchId !== "string") {
+        setActionError(
+          typeof data?.error === "string"
+            ? data.error
+            : "We couldn't generate another batch right now."
+        );
+        return;
+      }
+      preserveIndexRef.current = false;
+      setActiveIndex(0);
+      setReplaceRole(null);
+      setBatchNotice(
+        "Fresh batch generated — a new line-up of combinations is ready."
+      );
+      router.push(`/outfits?batch=${encodeURIComponent(data.batchId)}`);
+    } catch {
+      setActionError("We couldn't generate another batch right now.");
+    } finally {
+      setBusyAction(null);
+    }
   };
 
   const selectTab = (index: number, focusTab = false) => {
@@ -198,25 +348,138 @@ export function OutfitsView() {
 
   const closeReplace = () => {
     setReplaceRole(null);
+    setReplaceError(null);
+    setAlternativesError(null);
     if (searchParams.get("swap")) {
-      router.replace("/outfits", { scroll: false });
+      const next = new URLSearchParams(searchParams.toString());
+      next.delete("swap");
+      const query = next.toString();
+      router.replace(query ? `/outfits?${query}` : "/outfits", {
+        scroll: false,
+      });
     }
   };
 
-  const handleSelectReplacement = (itemId: string) => {
-    if (!replaceTarget || !activeView) return;
-    outfitsRepository.replaceOutfitPiece(
-      activeView.outfit.id,
-      replaceTarget.row.role,
-      itemId
-    );
-    closeReplace();
+  const openReplace = (role: OutfitRole) => {
+    setReplaceRole(role);
+    setAlternatives([]);
+    setAlternativesError(null);
+    setReplaceError(null);
+    setAlternativesLoading(true);
   };
+
+  const patchOutfit = async (
+    body: Record<string, unknown>,
+    busyKey: string
+  ) => {
+    if (!activeView) return;
+    setBusyAction(busyKey);
+    setActionError(null);
+    try {
+      const response = await fetch(`/api/outfits/${activeView.outfit.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = (await response.json().catch(() => null)) as {
+        error?: unknown;
+      } | null;
+      if (!response.ok) {
+        setActionError(
+          typeof data?.error === "string"
+            ? data.error
+            : "We couldn't update this outfit right now."
+        );
+        return;
+      }
+      preserveIndexRef.current = true;
+      refresh();
+    } catch {
+      setActionError("We couldn't update this outfit right now.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleReaction = async (
+    reaction: Exclude<OutfitReaction, null>
+  ) => {
+    if (!activeView || busyAction) return;
+    const clearing = activeView.reaction === reaction;
+    setBusyAction("reaction");
+    setActionError(null);
+    try {
+      const response = clearing
+        ? await fetch(
+            `/api/outfits/${activeView.outfit.id}/feedback?type=${reaction}`,
+            { method: "DELETE" }
+          )
+        : await fetch(`/api/outfits/${activeView.outfit.id}/feedback`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ type: reaction }),
+          });
+      const data = (await response.json().catch(() => null)) as {
+        error?: unknown;
+      } | null;
+      if (!response.ok) {
+        setActionError(
+          typeof data?.error === "string"
+            ? data.error
+            : "We couldn't save your feedback right now."
+        );
+        return;
+      }
+      preserveIndexRef.current = true;
+      refresh();
+    } catch {
+      setActionError("We couldn't save your feedback right now.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleSelectReplacement = async (itemId: string) => {
+    if (!activeView || !replaceRole || busyAction) return;
+    setBusyAction("replace");
+    setReplaceError(null);
+    try {
+      const response = await fetch(
+        `/api/outfits/${activeView.outfit.id}/pieces/${replaceRole}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ itemId }),
+        }
+      );
+      const data = (await response.json().catch(() => null)) as {
+        error?: unknown;
+      } | null;
+      if (!response.ok) {
+        setReplaceError(
+          typeof data?.error === "string"
+            ? data.error
+            : "We couldn't swap that piece right now."
+        );
+        return;
+      }
+      preserveIndexRef.current = true;
+      closeReplace();
+      refresh();
+    } catch {
+      setReplaceError("We couldn't swap that piece right now.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  if (loading) return <OutfitsLoadingSkeleton />;
 
   const replaceOpen = Boolean(replaceTarget && activeView);
   const roleLabel = replaceTarget
     ? ROLE_LABELS[replaceTarget.row.role].toLowerCase()
     : "piece";
+  const replacing = busyAction === "replace";
 
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-6 px-4 pb-28 pt-6 sm:px-6 lg:gap-7 lg:px-8 lg:py-9 lg:pb-12">
@@ -229,8 +492,8 @@ export function OutfitsView() {
               suppressHydrationWarning
             >
               {isCustomBatch
-                ? `Custom request · ${formatShortDate(now)}`
-                : `Daily batch · ${formatShortDate(now)} · 58°F Partly Cloudy`}
+                ? `Custom request · ${formatShortDate(batchDate)}`
+                : `Daily batch · ${formatShortDate(batchDate)} · 58°F Partly Cloudy`}
             </span>
             <span aria-hidden="true" className="text-outline-variant">
               ·
@@ -259,7 +522,11 @@ export function OutfitsView() {
               Today&apos;s outfits
             </Link>
           ) : (
-            <Button variant="secondary" onClick={handleRegenerate}>
+            <Button
+              variant="secondary"
+              onClick={() => void handleRegenerate()}
+              disabled={busyAction !== null}
+            >
               <RefreshCw className="h-[18px] w-[18px]" aria-hidden="true" />
               Generate another batch
             </Button>
@@ -277,8 +544,42 @@ export function OutfitsView() {
         </div>
       </div>
 
+      {actionError ? (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-[12px] border border-error/40 bg-error-container px-4 py-3 text-body-md text-on-error-container"
+        >
+          <p>{actionError}</p>
+          <button
+            type="button"
+            onClick={() => setActionError(null)}
+            className="cursor-pointer rounded-[4px] font-semibold text-primary underline underline-offset-2 hover:text-primary-container focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+          >
+            Dismiss
+          </button>
+        </div>
+      ) : null}
+
+      {loadError ? (
+        <section
+          role="alert"
+          className="flex flex-col items-center gap-4 rounded-[16px] border border-error/40 bg-error-container px-6 py-12 text-center text-on-error-container"
+        >
+          <p className="text-body-md">{loadError}</p>
+          <Button
+            variant="secondary"
+            onClick={() => {
+              setLoadError(null);
+              refresh();
+            }}
+          >
+            Try again
+          </Button>
+        </section>
+      ) : null}
+
       {/* Outfit switcher pills */}
-      {outfits.length > 0 ? (
+      {!loadError && outfits.length > 0 ? (
         <div className="flex flex-col gap-2">
           <div
             role="tablist"
@@ -326,7 +627,7 @@ export function OutfitsView() {
       ) : null}
 
       {/* Active outfit composition card */}
-      {activeView ? (
+      {!loadError && activeView ? (
         <section
           id="outfit-stage"
           role="tabpanel"
@@ -368,12 +669,8 @@ export function OutfitsView() {
             <div className="flex shrink-0 flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() =>
-                  outfitsRepository.toggleOutfitReaction(
-                    activeView.outfit.id,
-                    "like"
-                  )
-                }
+                onClick={() => void handleReaction("like")}
+                disabled={busyAction !== null}
                 aria-label={
                   activeView.reaction === "like"
                     ? "Remove like from this outfit"
@@ -381,7 +678,7 @@ export function OutfitsView() {
                 }
                 aria-pressed={activeView.reaction === "like"}
                 className={cn(
-                  "flex h-10 w-10 cursor-pointer items-center justify-center rounded-full border transition-colors duration-[120ms] ease-out focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary",
+                  "flex h-10 w-10 cursor-pointer items-center justify-center rounded-full border transition-colors duration-[120ms] ease-out focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-60",
                   activeView.reaction === "like"
                     ? "border-secondary bg-secondary-container text-on-secondary-container"
                     : "border-outline-variant bg-surface-container-lowest text-on-surface-variant hover:border-primary hover:text-primary"
@@ -397,12 +694,8 @@ export function OutfitsView() {
               </button>
               <button
                 type="button"
-                onClick={() =>
-                  outfitsRepository.toggleOutfitReaction(
-                    activeView.outfit.id,
-                    "dislike"
-                  )
-                }
+                onClick={() => void handleReaction("dislike")}
+                disabled={busyAction !== null}
                 aria-label={
                   activeView.reaction === "dislike"
                     ? "Remove dislike from this outfit"
@@ -410,7 +703,7 @@ export function OutfitsView() {
                 }
                 aria-pressed={activeView.reaction === "dislike"}
                 className={cn(
-                  "flex h-10 w-10 cursor-pointer items-center justify-center rounded-full border transition-colors duration-[120ms] ease-out focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary",
+                  "flex h-10 w-10 cursor-pointer items-center justify-center rounded-full border transition-colors duration-[120ms] ease-out focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-60",
                   activeView.reaction === "dislike"
                     ? "border-error bg-error-container text-on-error-container"
                     : "border-outline-variant bg-surface-container-lowest text-on-surface-variant hover:border-error hover:text-error"
@@ -427,8 +720,12 @@ export function OutfitsView() {
               <Button
                 variant="secondary"
                 aria-pressed={activeView.isSaved}
+                disabled={busyAction !== null}
                 onClick={() =>
-                  outfitsRepository.toggleOutfitSaved(activeView.outfit.id)
+                  void patchOutfit(
+                    { isSaved: !activeView.isSaved },
+                    "save"
+                  )
                 }
                 className={cn(
                   activeView.isSaved &&
@@ -436,9 +733,15 @@ export function OutfitsView() {
                 )}
               >
                 {activeView.isSaved ? (
-                  <BookmarkCheck className="h-[18px] w-[18px]" aria-hidden="true" />
+                  <BookmarkCheck
+                    className="h-[18px] w-[18px]"
+                    aria-hidden="true"
+                  />
                 ) : (
-                  <Bookmark className="h-[18px] w-[18px]" aria-hidden="true" />
+                  <Bookmark
+                    className="h-[18px] w-[18px]"
+                    aria-hidden="true"
+                  />
                 )}
                 {activeView.isSaved ? "Saved" : "Save"}
               </Button>
@@ -447,13 +750,17 @@ export function OutfitsView() {
                   role="status"
                   className="inline-flex h-10 items-center justify-center gap-2 rounded-[8px] bg-success px-4 text-sm font-semibold leading-none text-on-success"
                 >
-                  <CheckCircle2 className="h-[18px] w-[18px]" aria-hidden="true" />
+                  <CheckCircle2
+                    className="h-[18px] w-[18px]"
+                    aria-hidden="true"
+                  />
                   Worn today
                 </span>
               ) : (
                 <Button
+                  disabled={busyAction !== null}
                   onClick={() =>
-                    outfitsRepository.markOutfitWorn(activeView.outfit.id)
+                    void patchOutfit({ markWorn: true }, "wear")
                   }
                 >
                   <CheckCircle2
@@ -486,7 +793,9 @@ export function OutfitsView() {
                         src={piece.item.imageUrl}
                         alt={piece.item.imageAlt}
                         fill
-                        unoptimized={shouldBypassImageOptimization(piece.item.imageUrl)}
+                        unoptimized={shouldBypassImageOptimization(
+                          piece.item.imageUrl
+                        )}
                         sizes="(min-width: 1024px) 24vw, 45vw"
                         className={cn(
                           "object-cover",
@@ -516,7 +825,7 @@ export function OutfitsView() {
                   </div>
                   <button
                     type="button"
-                    onClick={() => setReplaceRole(piece.row.role)}
+                    onClick={() => openReplace(piece.row.role)}
                     className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-[8px] border border-outline-variant bg-surface-container-lowest px-2 py-2 text-label-md text-primary transition-colors duration-[120ms] ease-out hover:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
                   >
                     <ArrowLeftRight className="h-4 w-4" aria-hidden="true" />
@@ -527,7 +836,9 @@ export function OutfitsView() {
             })}
           </div>
         </section>
-      ) : (
+      ) : null}
+
+      {!loadError && !activeView ? (
         <section
           aria-labelledby="outfits-empty-heading"
           className="flex flex-col items-center gap-4 rounded-[16px] border border-dashed border-outline-variant bg-surface-container-low px-6 py-12 text-center"
@@ -558,13 +869,16 @@ export function OutfitsView() {
               Edit custom request
             </Link>
           ) : (
-            <Button onClick={() => outfitsRepository.ensureDailyBatch()}>
+            <Button
+              onClick={() => void handleRegenerate()}
+              disabled={busyAction !== null}
+            >
               <Sparkles className="h-[18px] w-[18px]" aria-hidden="true" />
               Generate daily outfits
             </Button>
           )}
         </section>
-      )}
+      ) : null}
 
       {/* Replace piece picker */}
       <Modal
@@ -606,7 +920,9 @@ export function OutfitsView() {
                   src={replaceTarget.item.imageUrl}
                   alt={replaceTarget.item.imageAlt}
                   fill
-                  unoptimized={shouldBypassImageOptimization(replaceTarget.item.imageUrl)}
+                  unoptimized={shouldBypassImageOptimization(
+                    replaceTarget.item.imageUrl
+                  )}
                   sizes="48px"
                   className="object-cover"
                 />
@@ -625,14 +941,37 @@ export function OutfitsView() {
             </div>
           ) : null}
 
-          {alternatives.length > 0 ? (
+          {replaceError ? (
+            <p
+              role="alert"
+              className="rounded-[8px] border border-error/40 bg-error-container px-3 py-2 text-body-sm text-on-error-container"
+            >
+              {replaceError}
+            </p>
+          ) : null}
+
+          {alternativesError ? (
+            <p
+              role="alert"
+              className="rounded-[8px] border border-error/40 bg-error-container px-3 py-2 text-body-sm text-on-error-container"
+            >
+              {alternativesError}
+            </p>
+          ) : alternativesLoading ? (
+            <div className="flex flex-col gap-2" aria-busy="true">
+              <div className="h-20 animate-pulse rounded-[8px] bg-surface-container-low" />
+              <div className="h-20 animate-pulse rounded-[8px] bg-surface-container-low" />
+            </div>
+          ) : alternatives.length > 0 ? (
             <div className="flex flex-col gap-2">
               {alternatives.map((alternative, index) => (
                 <AlternativeRow
                   key={alternative.id}
                   item={alternative}
                   autoFocus={index === 0}
-                  onSelect={handleSelectReplacement}
+                  onSelect={(itemId) => {
+                    if (!replacing) void handleSelectReplacement(itemId);
+                  }}
                 />
               ))}
             </div>

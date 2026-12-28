@@ -18,7 +18,19 @@ async function AuthenticatedSidebar() {
     user?.email?.split("@")[0] ||
     null;
 
-  return <AppSidebar initialDisplayName={displayName} />;
+  let pieceCount = 0;
+  if (user) {
+    const { count } = await supabase
+      .from("wardrobe_items")
+      .select("id", { count: "exact", head: true })
+      .eq("user_id", user.id)
+      .neq("status", "archived");
+    pieceCount = count ?? 0;
+  }
+
+  return (
+    <AppSidebar initialDisplayName={displayName} pieceCount={pieceCount} />
+  );
 }
 
 /** Static shell fallbacks so runtime pathname reads never block prerendering. */

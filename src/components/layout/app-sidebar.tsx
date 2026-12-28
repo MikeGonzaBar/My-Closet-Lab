@@ -4,20 +4,18 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { BrandMark } from "@/components/layout/brand-mark";
 import { ThemeSwitcher } from "@/components/theme-switcher";
-import { useMockDatabase } from "@/data/hooks";
-import { countPieces } from "@/features/home/selectors";
 import { SIDEBAR_NAV } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
 
 export function AppSidebar({
   initialDisplayName,
+  pieceCount,
 }: {
   initialDisplayName?: string | null;
+  pieceCount: number;
 }) {
   const pathname = usePathname();
-  const db = useMockDatabase();
-  const pieceCount = countPieces(db);
-  const displayName = initialDisplayName?.trim() || db.profile.displayName;
+  const displayName = initialDisplayName?.trim() || "Friend";
   const initials =
     displayName
       .trim()

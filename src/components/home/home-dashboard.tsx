@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import {
@@ -14,23 +14,38 @@ import {
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
-import { useMockDatabase } from "@/data/hooks";
 import { useAuthProfile } from "@/features/profile/use-auth-profile";
 import { getWardrobeSnapshot } from "@/features/home/selectors";
-import { outfitsRepository } from "@/features/outfits/repository";
 import {
-  getRecentlyWornOutfits,
-  getTodaysOutfits,
-  type OutfitView,
-} from "@/features/outfits/selectors";
+  mapClosetItem,
+  type ClosetItemRow,
+} from "@/features/closet/live-mappers";
+import type { OutfitView } from "@/features/outfits/selectors";
 import {
   formatRelativeDay,
   formatWeekdayDate,
   greetingForDate,
 } from "@/lib/dates";
 import { cn, shouldBypassImageOptimization } from "@/lib/utils";
+import type { WardrobeItem } from "@/types/domain";
 
-function wornSummary(view: OutfitView): string {
+type DailyResponse = {
+  batch?: unknown;
+  outfits?: OutfitView[];
+  error?: unknown;
+} | null;
+
+type ClosetResponse = {
+  items?: unknown[];
+  error?: unknown;
+} | null;
+
+type HistoryResponse = {
+  outfits?: OutfitView[];
+  error?: unknown;
+} | null;
+
+export function wornSummary(view: OutfitView): string {
   const label = view.isSaved
     ? "Saved"
     : view.reaction === "like"
@@ -43,27 +58,138 @@ function wornSummary(view: OutfitView): string {
 }
 
 export function HomeDashboard() {
-  const db = useMockDatabase();
   const { profile } = useAuthProfile();
   const now = new Date();
 
+  const [dailyOutfits, setDailyOutfits] = useState<OutfitView[] | null>(null);
+  const [wardrobeItems, setWardrobeItems] = useState<WardrobeItem[]>([]);
+  const [recentlyWorn, setRecentlyWorn] = useState<OutfitView[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [wearing, setWearing] = useState(false);
+  const [refreshKey, setRefreshKey] = useState(0);
+
   useEffect(() => {
-    outfitsRepository.ensureDailyBatch();
-  }, []);
+    let cancelled = false;
 
-  const daily = getTodaysOutfits(db, now);
-  const topPick = daily?.outfits[0] ?? null;
-  const snapshot = getWardrobeSnapshot(db, now);
-  const recentlyWorn = getRecentlyWornOutfits(db, 2, now);
+    async function load() {
+      try {
+        const [dailyRes, closetRes, wornRes] = await Promise.all([
+          fetch("/api/outfits?today=true", {
+            headers: { Accept: "application/json" },
+          }),
+          fetch("/api/closet?availability=all", {
+            headers: { Accept: "application/json" },
+          }),
+          fetch("/api/outfits?worn=true&limit=2", {
+            headers: { Accept: "application/json" },
+          }),
+        ]);
+        const [dailyData, closetData, wornData] = (await Promise.all([
+          dailyRes.json().catch(() => null),
+          closetRes.json().catch(() => null),
+          wornRes.json().catch(() => null),
+        ])) as [DailyResponse, ClosetResponse, HistoryResponse];
+        if (cancelled) return;
 
-  const firstName =
-    profile?.displayName.split(" ")[0] ?? db.profile.displayName;
-  const outfitCount = daily?.outfits.length ?? 0;
+        let firstError: string | null = null;
 
-  const handleWearToday = () => {
-    if (!topPick) return;
-    outfitsRepository.markOutfitWorn(topPick.outfit.id);
+        if (dailyRes.ok && Array.isArray(dailyData?.outfits)) {
+          setDailyOutfits(dailyData.outfits);
+        } else {
+          setDailyOutfits(null);
+          firstError ??=
+            typeof dailyData?.error === "string"
+              ? dailyData.error
+              : "We couldn't prepare today's outfits right now.";
+        }
+
+        if (closetRes.ok && Array.isArray(closetData?.items)) {
+          setWardrobeItems(
+            closetData.items.map((row) =>
+              mapClosetItem(row as ClosetItemRow)
+            )
+          );
+        } else {
+          setWardrobeItems([]);
+          firstError ??=
+            typeof closetData?.error === "string"
+              ? closetData.error
+              : "We couldn't load your wardrobe snapshot right now.";
+        }
+
+        if (wornRes.ok && Array.isArray(wornData?.outfits)) {
+          setRecentlyWorn(wornData.outfits);
+        } else {
+          setRecentlyWorn([]);
+        }
+
+        setError(firstError);
+        setLoading(false);
+      } catch {
+        if (cancelled) return;
+        setError(
+          "We couldn't load your dashboard right now. Check your connection and try again."
+        );
+        setLoading(false);
+      }
+    }
+
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshKey]);
+
+  const topPick = dailyOutfits?.[0] ?? null;
+  const outfitCount = dailyOutfits?.length ?? 0;
+  const snapshot = getWardrobeSnapshot({ wardrobeItems }, now);
+  const firstName = profile?.displayName?.split(" ")[0] ?? "Friend";
+
+  const handleWearToday = async () => {
+    if (!topPick || wearing) return;
+    setWearing(true);
+    setError(null);
+    try {
+      const response = await fetch(`/api/outfits/${topPick.outfit.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ markWorn: true }),
+      });
+      if (!response.ok) {
+        const data = (await response.json().catch(() => null)) as {
+          error?: unknown;
+        } | null;
+        setError(
+          typeof data?.error === "string"
+            ? data.error
+            : "We couldn't mark that outfit as worn right now."
+        );
+        return;
+      }
+      setRefreshKey((key) => key + 1);
+    } catch {
+      setError("We couldn't mark that outfit as worn right now.");
+    } finally {
+      setWearing(false);
+    }
   };
+
+  if (loading && dailyOutfits === null) {
+    return (
+      <div
+        aria-busy="true"
+        className="mx-auto flex w-full max-w-6xl flex-col gap-8 px-4 pb-28 pt-6 sm:px-6 lg:gap-10 lg:px-8 lg:py-9 lg:pb-12"
+      >
+        <div className="flex flex-col gap-2">
+          <div className="h-4 w-56 animate-pulse rounded-[4px] bg-surface-container" />
+          <div className="h-10 w-72 max-w-full animate-pulse rounded-[8px] bg-surface-container" />
+          <div className="h-5 w-full max-w-xl animate-pulse rounded-[4px] bg-surface-container" />
+        </div>
+        <div className="h-[360px] w-full animate-pulse rounded-[16px] border border-outline-variant bg-surface-container-lowest" />
+      </div>
+    );
+  }
 
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-8 px-4 pb-28 pt-6 sm:px-6 lg:gap-10 lg:px-8 lg:py-9 lg:pb-12">
@@ -87,7 +213,7 @@ export function HomeDashboard() {
             {greetingForDate(now)}, {firstName}
           </h1>
           <p className="max-w-prose text-body-lg text-pretty text-on-surface-variant">
-            {daily
+            {dailyOutfits
               ? `${outfitCount} fresh ${
                   outfitCount === 1 ? "combination is" : "combinations are"
                 } ready from your ${snapshot.readyToWear} available ${
@@ -114,6 +240,22 @@ export function HomeDashboard() {
           </Link>
         </div>
       </section>
+
+      {error ? (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-[12px] border border-error/40 bg-error-container px-4 py-3 text-body-md text-on-error-container"
+        >
+          <p>{error}</p>
+          <button
+            type="button"
+            onClick={() => setRefreshKey((key) => key + 1)}
+            className="cursor-pointer rounded-[4px] font-semibold text-primary underline underline-offset-2 hover:text-primary-container focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+          >
+            Try again
+          </button>
+        </div>
+      ) : null}
 
       {/* Today's featured outfit recommendation */}
       <section
@@ -167,11 +309,17 @@ export function HomeDashboard() {
                     role="status"
                     className="inline-flex h-10 items-center justify-center gap-2 rounded-[8px] bg-success px-4 text-sm font-semibold leading-none text-on-success"
                   >
-                    <CheckCircle2 className="h-[18px] w-[18px]" aria-hidden="true" />
+                    <CheckCircle2
+                      className="h-[18px] w-[18px]"
+                      aria-hidden="true"
+                    />
                     Worn today
                   </span>
                 ) : (
-                  <Button onClick={handleWearToday}>
+                  <Button
+                    onClick={() => void handleWearToday()}
+                    disabled={wearing}
+                  >
                     <CheckCircle2
                       className="h-[18px] w-[18px]"
                       aria-hidden="true"
@@ -180,7 +328,9 @@ export function HomeDashboard() {
                   </Button>
                 )}
                 <Link
-                  href="/outfits?swap=top"
+                  href={`/outfits?swap=${encodeURIComponent(
+                    topPick.pieces[0]?.row.role ?? "top"
+                  )}`}
                   className={buttonVariants({
                     variant: "secondary",
                     size: "md",
@@ -212,7 +362,9 @@ export function HomeDashboard() {
                       src={piece.item.imageUrl}
                       alt={piece.item.imageAlt}
                       fill
-                      unoptimized={shouldBypassImageOptimization(piece.item.imageUrl)}
+                      unoptimized={shouldBypassImageOptimization(
+                        piece.item.imageUrl
+                      )}
                       sizes="(min-width: 1024px) 240px, (min-width: 768px) 22vw, 45vw"
                       className="object-cover transition-transform duration-[220ms] ease-[cubic-bezier(0.2,0,0,1)] group-hover:scale-[1.02]"
                     />
@@ -379,7 +531,9 @@ export function HomeDashboard() {
                           src={piece.item.imageUrl}
                           alt={piece.item.imageAlt}
                           fill
-                          unoptimized={shouldBypassImageOptimization(piece.item.imageUrl)}
+                          unoptimized={shouldBypassImageOptimization(
+                            piece.item.imageUrl
+                          )}
                           sizes="48px"
                           className="object-cover"
                         />

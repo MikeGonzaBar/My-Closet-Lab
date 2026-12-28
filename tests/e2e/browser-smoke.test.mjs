@@ -300,6 +300,11 @@ test("Phase 3D live /profile browser flow across desktop/mobile and light/dark",
       ) {
         errors.push(`log: ${message.params.entry.text.slice(0, 200)}`);
       } else if (
+        message.method === "Network.responseReceived" &&
+        message.params.response.status === 422
+      ) {
+        errors.push(`network: 422 on ${message.params.response.url}`);
+      } else if (
         message.method === "Network.loadingFailed" &&
         !message.params.canceled
       ) {

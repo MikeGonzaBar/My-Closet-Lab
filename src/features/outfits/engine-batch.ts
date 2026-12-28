@@ -24,6 +24,14 @@ export interface CreateEngineBatchRecordsInput {
   source: OutfitSource;
   prompt?: string | null;
   constraints?: OutfitConstraints | null;
+  /** User id to stamp on created rows (defaults to the mock user id). */
+  userId?: string;
+  /**
+   * Optional id factory for outfit / outfit_item primary keys. Live API passes
+   * a UUID factory so rows satisfy Postgres uuid columns; mock keeps readable
+   * composite ids when omitted.
+   */
+  idFactory?: () => string;
   /** Skips the leading ranked outfits so "another batch" visibly rotates. */
   offset?: number;
   limit?: number;
@@ -147,12 +155,15 @@ export function createEngineBatchRecords({
   source,
   prompt = null,
   constraints = null,
+  userId,
+  idFactory,
   offset = 0,
   limit = 5,
 }: CreateEngineBatchRecordsInput): BatchRecords {
+  const effectiveUserId = userId ?? MOCK_USER_ID;
   const batch: RecommendationBatch = {
     id: batchId,
-    userId: MOCK_USER_ID,
+    userId: effectiveUserId,
     localDate,
     source,
     prompt,
@@ -193,10 +204,12 @@ export function createEngineBatchRecords({
   const outfitItems: OutfitItem[] = [];
 
   candidates.forEach((candidate, index) => {
-    const outfitId = `${batchId}-outfit-${index + 1}`;
+    const outfitId = idFactory
+      ? idFactory()
+      : `${batchId}-outfit-${index + 1}`;
     outfits.push({
       id: outfitId,
-      userId: MOCK_USER_ID,
+      userId: effectiveUserId,
       batchId,
       title: buildTitle(candidate),
       score: candidate.score,
@@ -217,8 +230,8 @@ export function createEngineBatchRecords({
     orderedPieces.forEach((item, pieceIndex) => {
       const role = CATEGORY_TO_ROLE[item.category];
       outfitItems.push({
-        id: `${outfitId}-${role}`,
-        userId: MOCK_USER_ID,
+        id: idFactory ? idFactory() : `${outfitId}-${role}`,
+        userId: effectiveUserId,
         outfitId,
         itemId: item.id,
         role,

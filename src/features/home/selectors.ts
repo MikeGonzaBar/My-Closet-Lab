@@ -21,7 +21,7 @@ export interface WardrobeSnapshot {
 const NEGLECT_AFTER_DAYS = 21;
 
 export function getWardrobeSnapshot(
-  db: MockDatabase,
+  db: Pick<MockDatabase, "wardrobeItems">,
   now: Date = new Date()
 ): WardrobeSnapshot {
   const active = db.wardrobeItems.filter((item) => item.status !== "archived");
@@ -72,6 +72,8 @@ export function getWardrobeSnapshot(
   };
 }
 
-export function countPieces(db: MockDatabase): number {
+export function countPieces(
+  db: Pick<MockDatabase, "wardrobeItems">
+): number {
   return db.wardrobeItems.filter((item) => item.status !== "archived").length;
 }
