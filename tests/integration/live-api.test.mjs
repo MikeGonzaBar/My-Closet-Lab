@@ -3619,3 +3619,614 @@ test("Phase 6B live outfits, history, feedback, and piece swap API", async (t) =
     }
   }
 });
+
+test("Phase 7 live saved inspiration and weather API", async (t) => {
+  const createdIds = [];
+
+  try {
+    const createdE = await createUser("phase7-e", {
+      display_name: "Phase 7 E",
+    });
+    const createdF = await createUser("phase7-f", {
+      display_name: "Phase 7 F",
+    });
+    createdIds.push(createdE.id, createdF.id);
+    const userE = { ...createdE, ...(await signIn(createdE.email)) };
+    const userF = { ...createdF, ...(await signIn(createdF.email)) };
+    const state = {};
+
+    async function seedItem(cookie, id, overrides, label) {
+      const response = await api("/api/closet", {
+        method: "POST",
+        cookie,
+        json: baseItemPayload({
+          id,
+          name: "Phase 7 Linen Shirt",
+          category: "tops",
+          subcategory: "Shirt",
+          color: "Oat",
+          fabric: "Linen",
+          imageUrl: "https://images.example.com/phase7/shirt.jpg",
+          imageAlt: "Oat linen shirt",
+          ...overrides,
+        }),
+      });
+      expectStatus(response, 201, `seed ${label}`);
+      return response.data.item;
+    }
+
+    const idE = randomUUID();
+    const idF = randomUUID();
+    state.itemE = await seedItem(
+      userE.cookie,
+      idE,
+      { name: "Phase 7 E Linen Shirt" },
+      "E item"
+    );
+    state.itemF = await seedItem(
+      userF.cookie,
+      idF,
+      { name: "Phase 7 F Linen Shirt" },
+      "F item"
+    );
+
+    await t.test(
+      "inspiration and weather routes reject anonymous, malformed, and invalid requests",
+      async () => {
+        for (const [method, path, json] of [
+          ["GET", "/api/inspiration"],
+          [
+            "POST",
+            "/api/inspiration",
+            { sourceUrl: "https://example.com/look" },
+          ],
+          ["DELETE", `/api/inspiration/${randomUUID()}`],
+          ["GET", "/api/weather"],
+        ]) {
+          const response = await api(path, { method, json });
+          expectStatus(response, 401, `anonymous ${method} ${path}`);
+        }
+
+        const malformed = await rawApi("/api/inspiration", {
+          method: "POST",
+          cookie: userE.cookie,
+          body: "{",
+        });
+        expectStatus(malformed, 400, "malformed inspiration JSON");
+
+        for (const [label, json] of [
+          ["empty object", {}],
+          ["blank URL", { sourceUrl: "   " }],
+          ["non-string URL", { sourceUrl: 42 }],
+          ["javascript URL", { sourceUrl: "javascript:alert(1)" }],
+          ["ftp URL", { sourceUrl: "ftp://example.com/look" }],
+          ["data URL", { sourceUrl: "data:text/html,hi" }],
+          ["file URL", { sourceUrl: "file:///tmp/look" }],
+          ["relative URL", { sourceUrl: "/look" }],
+          [
+            "credentialed URL",
+            { sourceUrl: "https://user:pass@example.com/look" },
+          ],
+          [
+            "overlong URL",
+            { sourceUrl: `https://example.com/${"a".repeat(2050)}` },
+          ],
+          ["array body", []],
+          [
+            "unknown field",
+            {
+              sourceUrl: "https://example.com/look",
+              matchedItemIds: [state.itemE.id],
+            },
+          ],
+          [
+            "oversized title",
+            {
+              sourceUrl: "https://example.com/look",
+              title: "t".repeat(201),
+            },
+          ],
+          [
+            "oversized notes",
+            {
+              sourceUrl: "https://example.com/look",
+              notes: "n".repeat(1001),
+            },
+          ],
+          [
+            "unsafe image URL",
+            {
+              sourceUrl: "https://example.com/look",
+              imageUrl: "javascript:alert(1)",
+            },
+          ],
+          [
+            "oversized image alt",
+            {
+              sourceUrl: "https://example.com/look",
+              imageAlt: "a".repeat(301),
+            },
+          ],
+        ]) {
+          const response = await api("/api/inspiration", {
+            method: "POST",
+            cookie: userE.cookie,
+            json,
+          });
+          expectStatus(response, 422, `inspiration rejects ${label}`);
+        }
+
+        const rows = await admin
+          .from("saved_inspiration")
+          .select("id")
+          .eq("user_id", userE.id);
+        equal(rows.data?.length ?? 0, 0, "invalid requests create no rows");
+      }
+    );
+
+    await t.test(
+      "saved inspiration create, list, isolation, and delete work",
+      async () => {
+        const initial = await api("/api/inspiration", {
+          cookie: userE.cookie,
+        });
+        expectStatus(initial, 200, "initial inspiration list");
+        equal(initial.data.items.length, 0, "new user has no saved links");
+
+        const first = await api("/api/inspiration", {
+          method: "POST",
+          cookie: userE.cookie,
+          json: {
+            sourceUrl: "  https://www.Example.com/Look?utm=1  ",
+            notes: "  Soft tailoring  ",
+          },
+        });
+        expectStatus(first, 201, "create first inspiration");
+        const firstItem = first.data.item;
+        state.firstItem = firstItem;
+        ok(
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+            firstItem.id
+          ),
+          "inspiration id is a UUID"
+        );
+        equal(firstItem.userId, userE.id);
+        equal(firstItem.title, "www.example.com", "title defaults to hostname");
+        equal(firstItem.sourceName, "www.example.com", "source name is hostname");
+        equal(
+          firstItem.sourceUrl,
+          "https://www.example.com/Look?utm=1",
+          "URL is trimmed and normalized"
+        );
+        equal(firstItem.imageUrl, "", "image URL defaults empty");
+        equal(firstItem.imageAlt, "", "image alt defaults empty");
+        equal(firstItem.notes, "Soft tailoring", "notes are trimmed");
+        assert.deepEqual(firstItem.matchedItemIds, [], "no matched items yet");
+        equal(firstItem.isPreview, false, "saved links are not previews");
+        ok(!Number.isNaN(Date.parse(firstItem.createdAt)), "createdAt is ISO");
+
+        await new Promise((resolve) => setTimeout(resolve, 10));
+
+        const second = await api("/api/inspiration", {
+          method: "POST",
+          cookie: userE.cookie,
+          json: {
+            sourceUrl: "http://shop.example.org/editorial/spring",
+            title: "  Spring Layers  ",
+            notes: "   ",
+            imageUrl: "https://cdn.example.com/look.jpg",
+            imageAlt: "  Spring look  ",
+          },
+        });
+        expectStatus(second, 201, "create second inspiration");
+        const secondItem = second.data.item;
+        state.secondItem = secondItem;
+        equal(secondItem.title, "Spring Layers", "explicit title is trimmed");
+        equal(secondItem.sourceName, "shop.example.org");
+        equal(secondItem.notes, null, "blank notes become null");
+        equal(secondItem.imageUrl, "https://cdn.example.com/look.jpg");
+        equal(secondItem.imageAlt, "Spring look", "image alt is trimmed");
+        ok(
+          !("source_url" in secondItem),
+          "API returns only camelCase mapped fields"
+        );
+
+        const listE = await api("/api/inspiration", { cookie: userE.cookie });
+        expectStatus(listE, 200, "list E inspiration");
+        equal(listE.data.items.length, 2, "E has two saved links");
+        equal(
+          listE.data.items[0].id,
+          secondItem.id,
+          "newest saved link comes first"
+        );
+        equal(listE.data.items[1].id, firstItem.id);
+        ok(
+          listE.data.items.every((item) => item.userId === userE.id),
+          "list only contains E's rows"
+        );
+
+        const listFBefore = await api("/api/inspiration", {
+          cookie: userF.cookie,
+        });
+        expectStatus(listFBefore, 200, "list F inspiration before create");
+        equal(listFBefore.data.items.length, 0, "F cannot see E's links");
+
+        const crossDelete = await api(`/api/inspiration/${firstItem.id}`, {
+          method: "DELETE",
+          cookie: userF.cookie,
+        });
+        expectStatus(crossDelete, 404, "F cannot delete E's inspiration");
+        const missingDelete = await api(`/api/inspiration/${randomUUID()}`, {
+          method: "DELETE",
+          cookie: userE.cookie,
+        });
+        expectStatus(missingDelete, 404, "deleting missing inspiration");
+        const badIdDelete = await api("/api/inspiration/not-a-uuid", {
+          method: "DELETE",
+          cookie: userE.cookie,
+        });
+        expectStatus(badIdDelete, 404, "non-UUID inspiration path");
+
+        const stillThere = await api("/api/inspiration", {
+          cookie: userE.cookie,
+        });
+        expectStatus(stillThere, 200, "E list after failed cross delete");
+        equal(stillThere.data.items.length, 2, "failed deletes remove nothing");
+
+        const createdF = await api("/api/inspiration", {
+          method: "POST",
+          cookie: userF.cookie,
+          json: { sourceUrl: "https://f.example.com/look" },
+        });
+        expectStatus(createdF, 201, "F creates own inspiration");
+        state.fItem = createdF.data.item;
+        equal(state.fItem.userId, userF.id);
+
+        const listF = await api("/api/inspiration", { cookie: userF.cookie });
+        expectStatus(listF, 200, "list F inspiration");
+        equal(listF.data.items.length, 1, "F sees only own link");
+        equal(listF.data.items[0].id, state.fItem.id);
+
+        const deleted = await api(`/api/inspiration/${firstItem.id}`, {
+          method: "DELETE",
+          cookie: userE.cookie,
+        });
+        expectStatus(deleted, 200, "E deletes own inspiration");
+        equal(deleted.data.success, true);
+        const repeatDelete = await api(`/api/inspiration/${firstItem.id}`, {
+          method: "DELETE",
+          cookie: userE.cookie,
+        });
+        expectStatus(repeatDelete, 404, "repeat inspiration delete");
+
+        const listAfterDelete = await api("/api/inspiration", {
+          cookie: userE.cookie,
+        });
+        expectStatus(listAfterDelete, 200, "list after delete");
+        equal(listAfterDelete.data.items.length, 1);
+        equal(listAfterDelete.data.items[0].id, secondItem.id);
+      }
+    );
+
+    await t.test(
+      "saved inspiration RLS enforces owner and matched-item ownership",
+      async () => {
+        const { secondItem, itemE, itemF } = state;
+
+        const crossSelect = await rest(
+          `saved_inspiration?id=eq.${secondItem.id}&select=id`,
+          { accessToken: userF.accessToken }
+        );
+        equal(crossSelect.status, 200, "F select is allowed by grant");
+        equal(
+          crossSelect.data?.length ?? 0,
+          0,
+          "RLS hides E's saved inspiration from F"
+        );
+
+        expectNoRowsAffected(
+          await rest(`saved_inspiration?id=eq.${secondItem.id}`, {
+            method: "PATCH",
+            accessToken: userF.accessToken,
+            body: { title: "Hijacked" },
+            prefer: "return=representation",
+          }),
+          "F cannot update E's inspiration"
+        );
+        expectNoRowsAffected(
+          await rest(`saved_inspiration?id=eq.${secondItem.id}`, {
+            method: "DELETE",
+            accessToken: userF.accessToken,
+            prefer: "return=representation",
+          }),
+          "F cannot delete E's inspiration"
+        );
+
+        expectRlsDenied(
+          await rest("saved_inspiration", {
+            method: "POST",
+            accessToken: userF.accessToken,
+            body: {
+              user_id: userE.id,
+              title: "Spoof",
+              source_name: "example.com",
+              source_url: "https://example.com/spoof",
+            },
+            prefer: "return=representation",
+          }),
+          "F cannot spoof E's inspiration owner"
+        );
+        expectRlsDenied(
+          await rest("saved_inspiration", {
+            method: "POST",
+            accessToken: userF.accessToken,
+            body: {
+              user_id: userF.id,
+              title: "Borrowed",
+              source_name: "example.com",
+              source_url: "https://example.com/borrowed",
+              matched_item_ids: [itemE.id],
+            },
+            prefer: "return=representation",
+          }),
+          "F cannot match E's wardrobe item"
+        );
+        expectRlsDenied(
+          await rest("saved_inspiration", {
+            method: "POST",
+            accessToken: userE.accessToken,
+            body: {
+              user_id: userE.id,
+              title: "Borrowed",
+              source_name: "example.com",
+              source_url: "https://example.com/borrowed",
+              matched_item_ids: [itemF.id],
+            },
+            prefer: "return=representation",
+          }),
+          "E cannot match F's wardrobe item"
+        );
+        expectRlsDenied(
+          await rest("saved_inspiration", {
+            method: "POST",
+            accessToken: userE.accessToken,
+            body: {
+              user_id: userE.id,
+              title: "Unsafe",
+              source_name: "example.com",
+              source_url: "javascript:alert(1)",
+            },
+            prefer: "return=representation",
+          }),
+          "CHECK constraint rejects unsafe source URL"
+        );
+        expectRlsDenied(
+          await rest("saved_inspiration", {
+            method: "POST",
+            accessToken: userE.accessToken,
+            body: {
+              user_id: userE.id,
+              title: "Null item",
+              source_name: "example.com",
+              source_url: "https://example.com/null-item",
+              matched_item_ids: [null],
+            },
+            prefer: "return=representation",
+          }),
+          "CHECK constraint rejects null matched item"
+        );
+
+        const linked = await restInsert(
+          "saved_inspiration",
+          {
+            user_id: userE.id,
+            title: "Linked look",
+            source_name: "example.com",
+            source_url: "https://example.com/linked",
+            matched_item_ids: [itemE.id],
+          },
+          userE.accessToken,
+          "E can match own item"
+        );
+        state.linkedItem = linked;
+        assert.deepEqual(linked.matched_item_ids, [itemE.id]);
+
+        const ownerUpdate = await rest(
+          `saved_inspiration?id=eq.${linked.id}`,
+          {
+            method: "PATCH",
+            accessToken: userE.accessToken,
+            body: { title: "Linked look updated" },
+            prefer: "return=representation",
+          }
+        );
+        equal(ownerUpdate.status, 200, "owner can update own inspiration");
+        equal(ownerUpdate.data?.[0]?.title, "Linked look updated");
+
+        const crossSelectLinked = await rest(
+          `saved_inspiration?id=eq.${linked.id}&select=id`,
+          { accessToken: userF.accessToken }
+        );
+        equal(
+          crossSelectLinked.data?.length ?? 0,
+          0,
+          "F still cannot read the linked row"
+        );
+      }
+    );
+
+    await t.test(
+      "weather endpoint reports live weather and degrades safely",
+      async () => {
+        const missing = await api("/api/weather", { cookie: userE.cookie });
+        expectStatus(missing, 200, "weather without location");
+        equal(missing.data.weather, null);
+        equal(missing.data.reason, "location_missing");
+
+        const unknownPatch = await api("/api/profile", {
+          method: "PATCH",
+          cookie: userE.cookie,
+          json: { location: "zzzznotarealplace12345" },
+        });
+        expectStatus(unknownPatch, 200, "set unknown location");
+        const unknown = await api("/api/weather", { cookie: userE.cookie });
+        expectStatus(unknown, 200, "weather with unknown location");
+        equal(unknown.data.weather, null);
+        ok(
+          unknown.data.reason === "location_not_found" ||
+            unknown.data.reason === "unavailable",
+          `unknown location reason is graceful (got ${unknown.data.reason})`
+        );
+        equal(unknown.data.location, "zzzznotarealplace12345");
+
+        const realPatch = await api("/api/profile", {
+          method: "PATCH",
+          cookie: userE.cookie,
+          json: { location: "Austin" },
+        });
+        expectStatus(realPatch, 200, "set Austin location");
+        const weather = await api("/api/weather", { cookie: userE.cookie });
+        expectStatus(weather, 200, "weather with Austin location");
+        const snapshot = weather.data.weather;
+        if (snapshot) {
+          equal(weather.data.reason, null);
+          equal(weather.data.location, "Austin");
+          equal(snapshot.location, "Austin");
+          ok(
+            typeof snapshot.resolvedLocation === "string" &&
+              snapshot.resolvedLocation.includes("Austin"),
+            "resolved location names Austin"
+          );
+          ok(Number.isFinite(snapshot.temperatureF), "temperatureF is numeric");
+          ok(Number.isFinite(snapshot.temperatureC), "temperatureC is numeric");
+          ok(Number.isFinite(snapshot.apparentF), "apparentF is numeric");
+          ok(snapshot.highF >= snapshot.lowF, "daily high is at least low");
+          ok(
+            typeof snapshot.condition === "string" &&
+              snapshot.condition.length > 0,
+            "condition is non-empty"
+          );
+          ok(
+            typeof snapshot.weatherCode === "number",
+            "weather code is numeric"
+          );
+          ok(
+            typeof snapshot.observedAt === "string" &&
+              snapshot.observedAt.length > 0,
+            "observedAt is present"
+          );
+        } else {
+          equal(weather.data.reason, "unavailable");
+        }
+
+        const daily = await api("/api/outfits?today=true", {
+          cookie: userE.cookie,
+        });
+        expectStatus(daily, 200, "daily batch with location set");
+        if (snapshot) {
+          const weatherContext = daily.data.batch?.constraints?.weatherContext;
+          ok(
+            typeof weatherContext === "string" &&
+              weatherContext.includes("°F"),
+            "daily batch stores the live weather context"
+          );
+        }
+
+        const clearLocation = await api("/api/profile", {
+          method: "PATCH",
+          cookie: userE.cookie,
+          json: { location: null },
+        });
+        expectStatus(clearLocation, 200, "clear location");
+        const cleared = await api("/api/weather", { cookie: userE.cookie });
+        expectStatus(cleared, 200, "weather after clearing location");
+        equal(cleared.data.weather, null);
+        equal(cleared.data.reason, "location_missing");
+      }
+    );
+
+    await t.test(
+      "account export and deletion include saved inspiration",
+      async () => {
+        const { secondItem, linkedItem, fItem } = state;
+
+        const exportE = await api("/api/profile/export", {
+          cookie: userE.cookie,
+        });
+        expectStatus(exportE, 200, "export E");
+        const savedE = exportE.data.savedInspiration;
+        ok(Array.isArray(savedE), "export includes savedInspiration array");
+        equal(savedE.length, 2, "E exports both saved rows");
+        const exportedEIds = new Set(savedE.map((row) => row.id));
+        ok(exportedEIds.has(secondItem.id), "E export includes API row");
+        ok(exportedEIds.has(linkedItem.id), "E export includes linked row");
+        const linkedRow = savedE.find((row) => row.id === linkedItem.id);
+        equal(linkedRow.title, "Linked look updated");
+        assert.deepEqual(linkedRow.matched_item_ids, [state.itemE.id]);
+        const textE = JSON.stringify(exportE.data);
+        ok(!textE.includes(fItem.id), "E export excludes F's saved row");
+        ok(
+          !textE.includes("https://f.example.com/look"),
+          "E export excludes F's saved URL"
+        );
+        for (const row of savedE) {
+          equal(row.user_id, userE.id, "export rows belong to E");
+        }
+
+        const exportF = await api("/api/profile/export", {
+          cookie: userF.cookie,
+        });
+        expectStatus(exportF, 200, "export F");
+        equal(
+          exportF.data.savedInspiration.length,
+          1,
+          "F export includes own saved row"
+        );
+        equal(exportF.data.savedInspiration[0].id, fItem.id);
+        ok(
+          !JSON.stringify(exportF.data).includes(secondItem.id),
+          "F export excludes E's saved rows"
+        );
+
+        const deleted = await api("/api/account/delete", {
+          method: "POST",
+          cookie: userF.cookie,
+          json: { confirmation: "DELETE" },
+        });
+        expectStatus(deleted, 200, "delete account F");
+        equal(deleted.data.success, true);
+
+        const fSaved = await admin
+          .from("saved_inspiration")
+          .select("*")
+          .eq("user_id", userF.id);
+        equal(fSaved.data?.length ?? 0, 0, "F's saved inspiration deleted");
+        const fItems = await admin
+          .from("wardrobe_items")
+          .select("*")
+          .eq("user_id", userF.id);
+        equal(fItems.data?.length ?? 0, 0, "F's wardrobe items deleted");
+        const eSaved = await admin
+          .from("saved_inspiration")
+          .select("id")
+          .eq("user_id", userE.id);
+        equal(eSaved.data?.length ?? 0, 2, "E's saved rows survive F deletion");
+
+        const afterDelete = await api("/api/inspiration", {
+          cookie: userF.cookie,
+        });
+        expectStatus(afterDelete, 401, "deleted F session rejected");
+
+        const exportEAfter = await api("/api/profile/export", {
+          cookie: userE.cookie,
+        });
+        expectStatus(exportEAfter, 200, "E export after F deletion");
+        equal(exportEAfter.data.savedInspiration.length, 2);
+      }
+    );
+  } finally {
+    for (const id of createdIds) {
+      await forceCleanupUser(id);
+    }
+  }
+});

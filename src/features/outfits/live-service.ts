@@ -11,6 +11,11 @@ import {
 } from "@/features/outfits/live-mappers";
 import type { OutfitView } from "@/features/outfits/selectors";
 import { withSignedClosetRows } from "@/lib/storage/closet-images";
+import { weatherRecommendationContext } from "@/features/weather/format";
+import {
+  getWeatherForLocation,
+  loadProfileLocation,
+} from "@/features/weather/open-meteo";
 import { localDateKey } from "@/lib/dates";
 import { createUuid } from "@/lib/id";
 import type {
@@ -427,6 +432,22 @@ export async function findTodaysDailyBatchId(
   return { batchId: data?.id ?? null, error: null };
 }
 
+/**
+ * Best-effort local weather for daily batches. Returns null when the profile
+ * has no location, the place is unknown, or Open-Meteo cannot be reached so
+ * daily generation never fails because of weather.
+ */
+async function getDailyWeatherConstraints(
+  supabase: Db,
+  userId: string
+): Promise<OutfitConstraints | null> {
+  const location = await loadProfileLocation(supabase, userId);
+  if (!location) return null;
+  const result = await getWeatherForLocation(location);
+  if (result.kind !== "ok") return null;
+  return { weatherContext: weatherRecommendationContext(result.weather) };
+}
+
 /** Ensures a daily batch exists for today; creates one when missing. */
 export async function ensureDailyBatch(
   supabase: Db,
@@ -436,10 +457,12 @@ export async function ensureDailyBatch(
   const existing = await findTodaysDailyBatchId(supabase, userId, now);
   if (existing.error) return { batchId: "", error: existing.error };
   if (existing.batchId) return { batchId: existing.batchId, error: null };
+  const constraints = await getDailyWeatherConstraints(supabase, userId);
   return createAndPersistBatch(supabase, userId, {
     source: "daily",
     now,
     offset: 0,
+    constraints,
   });
 }
 
@@ -458,9 +481,11 @@ export async function regenerateDailyBatch(
     .eq("local_date", localDate)
     .eq("source", "daily");
   if (error) return { batchId: "", error: error.message };
+  const constraints = await getDailyWeatherConstraints(supabase, userId);
   return createAndPersistBatch(supabase, userId, {
     source: "daily",
     now,
     offset: offset ?? count ?? 0,
+    constraints,
   });
 }

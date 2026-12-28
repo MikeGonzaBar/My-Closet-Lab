@@ -21,6 +21,7 @@ async function readJsonBody(request: Request): Promise<unknown | null> {
 }
 
 const OWNED_TABLES = [
+  { table: "saved_inspiration", column: "user_id" },
   { table: "outfit_feedback", column: "user_id" },
   { table: "item_events", column: "user_id" },
   { table: "outfit_items", column: "user_id" },

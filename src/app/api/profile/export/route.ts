@@ -33,6 +33,7 @@ export async function GET() {
     itemEvents,
     outfitFeedback,
     occasionRequests,
+    savedInspiration,
   ] = await Promise.all([
     supabase.from("profiles").select("*").eq("id", userId).maybeSingle(),
     supabase
@@ -90,6 +91,11 @@ export async function GET() {
       .select("*")
       .eq("user_id", userId)
       .order("created_at", { ascending: true }),
+    supabase
+      .from("saved_inspiration")
+      .select("*")
+      .eq("user_id", userId)
+      .order("created_at", { ascending: true }),
   ]);
 
   const failed = [
@@ -105,6 +111,7 @@ export async function GET() {
     itemEvents.error,
     outfitFeedback.error,
     occasionRequests.error,
+    savedInspiration.error,
   ].find(Boolean);
 
   if (failed) {
@@ -132,6 +139,7 @@ export async function GET() {
     itemEvents: itemEvents.data ?? [],
     outfitFeedback: outfitFeedback.data ?? [],
     occasionRequests: occasionRequests.data ?? [],
+    savedInspiration: savedInspiration.data ?? [],
   };
 
   return json(bundle, 200, {

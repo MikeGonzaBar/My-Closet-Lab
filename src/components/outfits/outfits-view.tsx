@@ -209,6 +209,9 @@ export function OutfitsView() {
   const activeView: OutfitView | null = outfits[safeIndex] ?? null;
   const isCustomBatch = batch?.source === "custom";
   const batchDate = batch ? parseLocalDateKey(batch.localDate) : now;
+  const batchWeather = !isCustomBatch
+    ? batch?.constraints?.weatherContext?.trim() || null
+    : null;
 
   const replaceTarget =
     replaceRole && activeView
@@ -493,7 +496,9 @@ export function OutfitsView() {
             >
               {isCustomBatch
                 ? `Custom request · ${formatShortDate(batchDate)}`
-                : `Daily batch · ${formatShortDate(batchDate)} · 58°F Partly Cloudy`}
+                : `Daily batch · ${formatShortDate(batchDate)}${
+                    batchWeather ? ` · ${batchWeather}` : ""
+                  }`}
             </span>
             <span aria-hidden="true" className="text-outline-variant">
               ·

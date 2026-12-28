@@ -1,0 +1,113 @@
+-- RLS / Cross-User Isolation Tests - Saved Inspiration (Phase 7)
+-- Run against a Supabase instance with the saved-inspiration migration applied
+-- (20261227120000_saved_inspiration.sql).
+--
+-- Table covered: saved_inspiration. Each row belongs to exactly one user; the
+-- authenticated role has CRUD grants scoped by owner RLS. Inserts/updates must
+-- also keep matched_item_ids limited to wardrobe items owned by the same user.
+-- Static sample preview cards in the Discover UI are never inserted here.
+-- The same scenarios are executed through the live REST API with two temporary
+-- users by `pnpm test`.
+--
+-- Helpful pattern for a rolled-back transaction:
+--   set local role authenticated;
+--   select set_config('request.jwt.claims', '{"sub":"<user-uuid>","role":"authenticated"}', true);
+
+------------------------------------------------------------------------
+-- Test 1: owner CRUD and cross-user denial
+------------------------------------------------------------------------
+-- (as user A)
+-- insert into public.saved_inspiration
+--   (user_id, title, source_name, source_url, notes)
+-- values
+--   ('user-a-id', 'A look', 'example.com', 'https://example.com/look', 'A notes');
+-- Expected: insert succeeds
+--
+-- (as user B)
+-- select * from public.saved_inspiration where user_id = 'user-a-id';
+-- Expected: 0 rows (RLS blocks read)
+--
+-- update public.saved_inspiration set title = 'Hacked' where user_id = 'user-a-id';
+-- Expected: 0 rows affected
+--
+-- delete from public.saved_inspiration where user_id = 'user-a-id';
+-- Expected: 0 rows affected
+--
+-- (as user B)
+-- insert into public.saved_inspiration
+--   (user_id, title, source_name, source_url)
+-- values
+--   ('user-a-id', 'Spoof', 'example.com', 'https://example.com/spoof');
+-- Expected: RLS with-check violation (cannot write as A)
+--
+-- (as user B, own row)
+-- insert into public.saved_inspiration
+--   (user_id, title, source_name, source_url)
+-- values
+--   ('user-b-id', 'B look', 'example.com', 'https://example.com/b-look');
+-- Expected: insert succeeds
+--
+-- (as user A)
+-- select * from public.saved_inspiration where user_id = 'user-b-id';
+-- Expected: 0 rows (RLS blocks read)
+
+------------------------------------------------------------------------
+-- Test 2: matched_item_ids must reference the owner's wardrobe items
+------------------------------------------------------------------------
+-- (as user A, with wardrobe item 'a-item')
+-- insert into public.saved_inspiration
+--   (user_id, title, source_name, source_url, matched_item_ids)
+-- values
+--   ('user-a-id', 'Linked', 'example.com', 'https://example.com/linked', array['a-item']::uuid[]);
+-- Expected: insert succeeds
+--
+-- (as user B, with own wardrobe item 'b-item')
+-- insert into public.saved_inspiration
+--   (user_id, title, source_name, source_url, matched_item_ids)
+-- values
+--   ('user-b-id', 'Borrowed', 'example.com', 'https://example.com/borrowed', array['a-item']::uuid[]);
+-- Expected: RLS with-check violation (item belongs to A)
+--
+-- (as user A)
+-- insert into public.saved_inspiration
+--   (user_id, title, source_name, source_url, matched_item_ids)
+-- values
+--   ('user-a-id', 'Missing', 'example.com', 'https://example.com/missing', array[gen_random_uuid()]);
+-- Expected: RLS with-check violation (item is not owned by A)
+--
+-- update public.saved_inspiration
+--   set matched_item_ids = array['b-item']::uuid[]
+--   where user_id = 'user-a-id';
+-- Expected: RLS with-check violation (cannot attach B's item)
+--
+-- insert into public.saved_inspiration
+--   (user_id, title, source_name, source_url, matched_item_ids)
+-- values
+--   ('user-a-id', 'Null item', 'example.com', 'https://example.com/null', array[null]::uuid[]);
+-- Expected: CHECK constraint violation (no null item ids)
+
+------------------------------------------------------------------------
+-- Test 3: validation constraints and anonymous access
+------------------------------------------------------------------------
+-- (as user A)
+-- insert into public.saved_inspiration
+--   (user_id, title, source_name, source_url)
+-- values
+--   ('user-a-id', 'Bad URL', 'example.com', 'javascript:alert(1)');
+-- Expected: CHECK constraint violation (source_url must start with http(s)://)
+--
+-- insert into public.saved_inspiration
+--   (user_id, title, source_name, source_url, image_url)
+-- values
+--   ('user-a-id', 'Bad image', 'example.com', 'https://example.com/ok', 'data:image/png;base64,AA');
+-- Expected: CHECK constraint violation (image_url must be empty or http(s)://)
+--
+-- insert into public.saved_inspiration
+--   (user_id, title, source_name, source_url)
+-- values
+--   ('user-a-id', '', 'example.com', 'https://example.com/blank');
+-- Expected: CHECK constraint violation (title length 1-200)
+--
+-- (as anon)
+-- select * from public.saved_inspiration;
+-- Expected: permission denied (no grant to anon; table has RLS enabled)

@@ -22,6 +22,14 @@ import {
 } from "@/features/closet/live-mappers";
 import type { OutfitView } from "@/features/outfits/selectors";
 import {
+  weatherLayersHint,
+  weatherSummary,
+} from "@/features/weather/format";
+import type {
+  WeatherResponse,
+  WeatherSnapshot,
+} from "@/features/weather/types";
+import {
   formatRelativeDay,
   formatWeekdayDate,
   greetingForDate,
@@ -68,6 +76,7 @@ export function HomeDashboard() {
   const [error, setError] = useState<string | null>(null);
   const [wearing, setWearing] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
+  const [weather, setWeather] = useState<WeatherSnapshot | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -141,10 +150,38 @@ export function HomeDashboard() {
     };
   }, [refreshKey]);
 
+  // Live weather is best-effort: the dashboard never blocks on it and simply
+  // omits the weather line when the location is missing or lookup fails.
+  useEffect(() => {
+    let cancelled = false;
+
+    async function loadWeather() {
+      try {
+        const response = await fetch("/api/weather", {
+          headers: { Accept: "application/json" },
+        });
+        const data = (await response
+          .json()
+          .catch(() => null)) as WeatherResponse | null;
+        if (cancelled) return;
+        setWeather(response.ok && data?.weather ? data.weather : null);
+      } catch {
+        if (!cancelled) setWeather(null);
+      }
+    }
+
+    void loadWeather();
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshKey]);
+
   const topPick = dailyOutfits?.[0] ?? null;
   const outfitCount = dailyOutfits?.length ?? 0;
   const snapshot = getWardrobeSnapshot({ wardrobeItems }, now);
   const firstName = profile?.displayName?.split(" ")[0] ?? "Friend";
+  const unitPreference = profile?.unitPreference ?? "in";
+  const weatherLocation = profile?.location || weather?.resolvedLocation || "";
 
   const handleWearToday = async () => {
     if (!topPick || wearing) return;
@@ -203,7 +240,13 @@ export function HomeDashboard() {
             className="text-label-md text-secondary"
             suppressHydrationWarning
           >
-            {formatWeekdayDate(now)} · 58°F Partly Cloudy
+            {formatWeekdayDate(now)}
+            {weather
+              ? ` · ${weatherLocation ? `${weatherLocation} · ` : ""}${weatherSummary(
+                  weather,
+                  unitPreference
+                )}`
+              : ""}
           </span>
           <h1
             id="home-greeting"
@@ -218,7 +261,7 @@ export function HomeDashboard() {
                   outfitCount === 1 ? "combination is" : "combinations are"
                 } ready from your ${snapshot.readyToWear} available ${
                   snapshot.readyToWear === 1 ? "piece" : "pieces"
-                }—balanced for cool morning layers.`
+                }${weather ? `—${weatherLayersHint(weather)}` : ""}.`
               : "No daily outfits are ready yet. Head to Outfits to generate your first set of recommendations."}
           </p>
         </div>

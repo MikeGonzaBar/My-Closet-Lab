@@ -81,7 +81,7 @@ Open `http://localhost:3000`. New signups receive profile/preferences rows throu
 | `pnpm lint` | Run ESLint |
 | `pnpm exec tsc --noEmit` | Type-check |
 | `pnpm build` / `pnpm start` | Production build / serve |
-| `pnpm test:unit` | AI provider/output and recommendation-engine unit tests (no server or keys needed) |
+| `pnpm test:unit` | AI provider/output, recommendation-engine, and weather-formatting unit tests (no server or keys needed) |
 | `pnpm test` | Live integration API/Storage/RLS matrix (see below) |
 | `pnpm test:e2e` | Headless browser smoke flow for `/profile` (see below) |
 
@@ -118,11 +118,17 @@ The pure recommendation engine lives in `src/lib/recommendations/engine.ts` (typ
 - **Rotation at 6/10 strictness:** wear recency/frequency from `lastWornAt`, `wearCount`, and `worn` item events yields a 0–1 penalty weighted by `ROTATION_STRICTNESS` (`0.6`) across a 50-point span (up to 30 points), while the item match contributes up to 50 points on a 55 baseline. Neglected pieces are preferred at equal match, while a strong style/request match still outranks rotation.
 - **Batches:** `src/features/outfits/engine-batch.ts` is a pure adapter that maps candidates to `RecommendationBatch`, `Outfit`, and `OutfitItem` rows (roles via `CATEGORY_TO_ROLE`, including `one_piece`). Daily batches are reused per local day and regenerating rotates the ranking with an offset; custom batches persist the prompt/constraints as an `occasion_request`. The repository records `generated` item events.
 
-`tests/unit/recommendations.test.mts` covers one-piece substitution, strict and partial relaxation, rotation vs. strong style match, unavailable/featured items, offset rotation, and batch-record mapping.
+`tests/unit/recommendations.test.mts` covers one-piece substitution, strict and partial relaxation, rotation vs. strong style match, unavailable/featured items, offset rotation, and batch-record mapping. `tests/unit/weather.test.mts` covers WMO condition mapping, temperature conversion/formatting, layers-hint bands, and the weather keywords passed to the recommendation engine.
+
+### Live weather and saved inspiration (Phase 7)
+
+- **Weather (`GET /api/weather`)** requires an authenticated session and uses only the signed-in user's profile `location`. The server geocodes the label and fetches current conditions plus today's high/low from keyless Open-Meteo APIs (`src/features/weather/open-meteo.ts`) with timeouts and a short in-memory cache. Missing locations, unknown places, and upstream failures return `200` with `{ weather: null, reason: "location_missing" | "location_not_found" | "unavailable" }`, so the dashboard never blocks or errors on weather. Successful responses return `{ weather, reason: null, location }`; the Home greeting and layers copy update from the live snapshot (Fahrenheit, or Celsius when the profile uses metric units). When a profile location resolves during daily batch creation, the batch stores the live weather context in `recommendation_batches.constraints.weatherContext` and each outfit's `weatherSummary`; the Outfits header shows that batch weather, and generation falls back to the all-season context if weather is unavailable.
+- **Saved inspiration (`GET`/`POST /api/inspiration`, `DELETE /api/inspiration/[id]`)** requires an authenticated session and stores user-bookmarked links in `saved_inspiration` with owner-only RLS. `POST` validates a strict JSON body (`sourceUrl` is required and must be `http(s)://` without embedded credentials; optional `title`, `notes`, `imageUrl`, `imageAlt` are trimmed and length-bounded), derives `sourceName` from the URL hostname, and never scrapes remote pages. `DELETE` is owner-scoped and returns `404` for missing, non-UUID, or other-user ids. The Discover view loads and mutates saved links through these routes; the four `Sample preview` editorial cards are static, clearly-labelled visual references and are never written to the database or exported.
+- `saved_inspiration` rows are included in `/api/profile/export` (`savedInspiration`) and removed by `/api/account/delete` before the account is closed.
 
 ### Integration tests (`pnpm test`)
 
-`tests/integration/live-api.test.mjs` uses Node's built-in test runner against a running server and Supabase project. It creates temporary Auth users, exercises profile/preferences/measurements CRUD, private upload validation/cleanup, closet create/edit/archive/restore, outfit/history table RLS and child ownership, AI analyze endpoint auth/validation/advisory behavior, cross-user and anonymous denial, Storage signed access, account export contents, and confirmed account deletion (Storage objects + owned rows + Auth user). Test users and their data are removed in `finally`.
+`tests/integration/live-api.test.mjs` uses Node's built-in test runner against a running server and Supabase project. It creates temporary Auth users, exercises profile/preferences/measurements CRUD, private upload validation/cleanup, closet create/edit/archive/restore, outfit/history table RLS and child ownership, live outfit batch/history/feedback/piece-swap flows, saved inspiration API validation/RLS/export/deletion, weather auth and graceful-fallback responses, AI analyze endpoint auth/validation/advisory behavior, cross-user and anonymous denial, Storage signed access, account export contents, and confirmed account deletion (Storage objects + owned rows + Auth user). Test users and their data are removed in `finally`. Weather assertions tolerate an unavailable upstream provider (the live Open-Meteo check is best-effort) while still verifying missing/unknown location fallbacks and batch weather integration when a snapshot is returned.
 
 1. Start the production build against the target environment:
 
@@ -149,7 +155,7 @@ The suite reads `.env.local` for `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABA
 
 ### Supabase/RLS verification
 
-The SQL files in `supabase/tests/` are scenario runbooks documenting the expected RLS results for onboarding tables (`rls_cross_user_isolation.sql`), wardrobe items/children (`rls_closet_isolation.sql`), outfit/history tables (`rls_outfits_isolation.sql`), and private Storage (`rls_closet_storage_isolation.sql`). The same owner/non-owner/anonymous matrices are executed through the live REST/Storage API and two temporary users by `pnpm test`.
+The SQL files in `supabase/tests/` are scenario runbooks documenting the expected RLS results for onboarding tables (`rls_cross_user_isolation.sql`), wardrobe items/children (`rls_closet_isolation.sql`), outfit/history tables (`rls_outfits_isolation.sql`), saved inspiration (`rls_saved_inspiration_isolation.sql`), and private Storage (`rls_closet_storage_isolation.sql`). The same owner/non-owner/anonymous matrices are executed through the live REST/Storage API and two temporary users by `pnpm test`.
 
 Useful Supabase CLI commands:
 
@@ -165,5 +171,7 @@ pnpm exec supabase db reset          # local only
 - Private garment/tag uploads are validated and re-encoded to WebP with EXIF/GPS stripped, stored under `<user-id>/<item-id>/<kind>/`, and only returned as short-lived signed URLs.
 - Server API routes use the user-scoped Supabase client for all data access and RLS; the server-only admin client is created only inside `/api/account/delete` after owned data and media are removed.
 - AI provider configuration and keys are read only through `server-only` modules; the client bundle contains no AI/Supabase server env names or secret values.
+- **Weather Privacy:** `GET /api/weather` sends the profile's location label to Open-Meteo's geocoding and forecast APIs only when the user has saved a location. No account id, email, wardrobe data, or media is sent, and the server cache is keyed only by the normalized location label. Weather is advisory: it informs the greeting copy and optional daily batch context but never blocks outfit generation or dashboard rendering.
+- **Saved Inspiration Privacy:** saving a link stores only the URL, hostname-derived source name, optional note, and optional validated image metadata entered by the user. The app does not fetch or scrape target pages, and static sample previews are never persisted or included in account exports.
 - Validation errors are returned as JSON and surfaced in the UI; account deletion requires typing `DELETE` and never reports partial success.
 - **AI Integration Privacy:** When using the optional AI analysis feature, images and descriptions are submitted to the configured provider (e.g., OpenAI or Google AI Studio) only when initiated by the user. By configuring an AI API key, the user interacts with the provider under their own contract. Data submitted via API is not used for model training by default by major providers. We do not support web scraping or unauthorized product lookups; all analysis is limited to user-provided media and context.
