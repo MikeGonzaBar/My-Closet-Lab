@@ -31,8 +31,9 @@ Wardrobe items, primary/tag photos, profile preferences, and body measurements a
 | `NEXT_PUBLIC_SUPABASE_URL` | Yes | Hosted project URL or local API URL (`http://127.0.0.1:54321`) |
 | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Yes | Hosted publishable/anon key or local `anon` key from `supabase status` |
 | `SUPABASE_SECRET_KEY` | Yes | Hosted secret/service-role key or local `service_role` key. Server-only: used solely by account deletion to remove the Auth user after owned rows/media are cleared. |
-| `AI_PROVIDER` | No | `mock` (default) or `openai`. Unknown values and missing keys fall back to the deterministic mock provider. |
+| `AI_PROVIDER` | No | `mock` (default), `openai`, or `google` (Google AI Studio / Gemini). Unknown values and missing keys fall back to the deterministic mock provider. |
 | `AI_MODEL`, `AI_API_KEY`, `OPENAI_API_KEY` | No | Server-only OpenAI model/key (`AI_API_KEY` preferred, `OPENAI_API_KEY` fallback; model defaults to `gpt-4o-mini`). |
+| `GOOGLE_AI_STUDIO_KEY`, `GEMINI_API_KEY` | No | Server-only Google AI Studio (Gemini) key (`GOOGLE_AI_STUDIO_KEY` preferred, `GEMINI_API_KEY` fallback; model defaults to `gemini-3.5-flash-lite`). |
 | `AI_TIMEOUT_MS`, `AI_MAX_RETRIES`, `AI_RETRY_BASE_DELAY_MS` | No | Per-attempt timeout (default `20000`, bounded 1000–120000), retries after the initial attempt (default `2`, bounded 0–5), and exponential-backoff base delay (default `250`, bounded 0–5000). |
 | `NEXT_PUBLIC_APP_NAME`, `APP_ENV` | Optional | Display name and environment label |
 
@@ -86,7 +87,7 @@ Open `http://localhost:3000`. New signups receive profile/preferences rows throu
 
 ### AI provider configuration (`pnpm test:unit`)
 
-AI calls are optional and server-only. `getAIProvider()` selects `openai` only when `AI_PROVIDER=openai` and a non-empty `AI_API_KEY` (or `OPENAI_API_KEY`) is configured; otherwise it returns the deterministic mock provider. Requests retry timeouts, network failures, `408`, `429`, and `5xx` responses with bounded exponential backoff, and never retry auth/validation `4xx` or malformed responses. Error messages never contain API keys or prompts.
+AI calls are optional and server-only. `getAIProvider()` selects `openai` only when `AI_PROVIDER=openai` and a non-empty `AI_API_KEY` (or `OPENAI_API_KEY`) is configured, and selects `google` only when `AI_PROVIDER=google` (or `gemini`) and a non-empty `GOOGLE_AI_STUDIO_KEY` (or `GEMINI_API_KEY`) is configured; otherwise it returns the deterministic mock provider. Requests retry timeouts, network failures, `408`, `429`, and `5xx` responses with bounded exponential backoff, and never retry auth/validation `4xx` or malformed responses. Error messages never contain API keys or prompts.
 
 Every provider response is normalized before it reaches callers (`src/lib/ai/normalize.ts`): partial payloads keep only sanitized known fields, strings are trimmed and length-bounded, list entries are deduplicated/filtered against owned item IDs when supplied, confidence is clamped, unknown keys are dropped, and `requiresReview: true` is always enforced. Malformed JSON, non-object payloads, and missing-outfit summaries become `AIProviderError` failures. `toAIProviderFailure()` maps errors to fixed, user-safe `malformed`, `timed_out`, or `unavailable` states with retryability flags so callers can fall back to manual entry.
 
@@ -165,4 +166,4 @@ pnpm exec supabase db reset          # local only
 - Server API routes use the user-scoped Supabase client for all data access and RLS; the server-only admin client is created only inside `/api/account/delete` after owned data and media are removed.
 - AI provider configuration and keys are read only through `server-only` modules; the client bundle contains no AI/Supabase server env names or secret values.
 - Validation errors are returned as JSON and surfaced in the UI; account deletion requires typing `DELETE` and never reports partial success.
-- **AI Integration Privacy:** When using the optional AI analysis feature, images and descriptions are submitted to the configured provider (e.g., OpenAI) only when initiated by the user. By configuring an AI API key, the user interacts with the provider under their own contract. Data submitted via API is not used for model training by default by major providers. We do not support web scraping or unauthorized product lookups; all analysis is limited to user-provided media and context.
+- **AI Integration Privacy:** When using the optional AI analysis feature, images and descriptions are submitted to the configured provider (e.g., OpenAI or Google AI Studio) only when initiated by the user. By configuring an AI API key, the user interacts with the provider under their own contract. Data submitted via API is not used for model training by default by major providers. We do not support web scraping or unauthorized product lookups; all analysis is limited to user-provided media and context.

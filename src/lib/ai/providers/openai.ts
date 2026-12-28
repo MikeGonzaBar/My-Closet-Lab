@@ -19,6 +19,7 @@ import type {
   StylingRequestInterpretation,
   StylingRequestInput,
 } from "../types";
+import { ITEM_CATEGORIES } from "../../../types/domain";
 
 const OPENAI_CHAT_COMPLETIONS_URL = "https://api.openai.com/v1/chat/completions";
 const MAX_RETRY_DELAY_MS = 30_000;
@@ -29,12 +30,20 @@ export interface OpenAIProviderOptions {
   retryBaseDelayMs?: number;
   fetchImpl?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
+  /** Chat-completions endpoint URL; defaults to OpenAI's. */
+  endpoint?: string;
+  /** Reported provider identifier; defaults to "openai". */
+  providerName?: string;
+  /** Human-readable provider label used in safe error messages. */
+  label?: string;
 }
 
 export class OpenAIProvider implements AIProvider {
-  readonly name = "openai";
+  readonly name: string;
   private readonly apiKey: string;
   private readonly model: string;
+  private readonly endpoint: string;
+  private readonly label: string;
   private readonly timeoutMs: number;
   private readonly maxRetries: number;
   private readonly retryBaseDelayMs: number;
@@ -46,8 +55,11 @@ export class OpenAIProvider implements AIProvider {
     model: string,
     options: OpenAIProviderOptions = {}
   ) {
+    this.name = options.providerName ?? "openai";
     this.apiKey = apiKey;
     this.model = model;
+    this.endpoint = options.endpoint ?? OPENAI_CHAT_COMPLETIONS_URL;
+    this.label = options.label ?? "OpenAI";
     this.timeoutMs = normalizeIntegerOption(
       options.timeoutMs,
       AI_DEFAULTS.timeoutMs,
@@ -80,7 +92,7 @@ export class OpenAIProvider implements AIProvider {
     try {
       let response: Response;
       try {
-        response = await this.fetchImpl(OPENAI_CHAT_COMPLETIONS_URL, {
+        response = await this.fetchImpl(this.endpoint, {
           method: "POST",
           headers: {
             Authorization: `Bearer ${this.apiKey}`,
@@ -103,12 +115,12 @@ export class OpenAIProvider implements AIProvider {
       } catch (error) {
         if (timedOut) {
           throw new AIProviderError(
-            `OpenAI request timed out after ${this.timeoutMs}ms.`,
+            `${this.label} request timed out after ${this.timeoutMs}ms.`,
             { code: "timeout", retryable: true, cause: error }
           );
         }
         throw new AIProviderError(
-          "OpenAI request failed before a response was received.",
+          `${this.label} request failed before a response was received.`,
           { code: "network", retryable: true, cause: error }
         );
       }
@@ -116,7 +128,7 @@ export class OpenAIProvider implements AIProvider {
       if (!response.ok) {
         const status = response.status;
         if (status === 429) {
-          throw new AIProviderError("OpenAI rate limit reached (429).", {
+          throw new AIProviderError(`${this.label} rate limit reached (429).`, {
             code: "rate_limited",
             retryable: true,
             status,
@@ -124,19 +136,19 @@ export class OpenAIProvider implements AIProvider {
         }
         if (status >= 500) {
           throw new AIProviderError(
-            `OpenAI service is unavailable (${status}).`,
+            `${this.label} service is unavailable (${status}).`,
             { code: "unavailable", retryable: true, status }
           );
         }
         if (status === 408) {
-          throw new AIProviderError("OpenAI request timed out (408).", {
+          throw new AIProviderError(`${this.label} request timed out (408).`, {
             code: "timeout",
             retryable: true,
             status,
           });
         }
         throw new AIProviderError(
-          `OpenAI rejected the request (${status}).`,
+          `${this.label} rejected the request (${status}).`,
           { code: "invalid_request", retryable: false, status }
         );
       }
@@ -147,11 +159,11 @@ export class OpenAIProvider implements AIProvider {
       } catch (error) {
         if (timedOut) {
           throw new AIProviderError(
-            `OpenAI request timed out after ${this.timeoutMs}ms.`,
+            `${this.label} request timed out after ${this.timeoutMs}ms.`,
             { code: "timeout", retryable: true, cause: error }
           );
         }
-        throw new AIProviderError("OpenAI returned an invalid response.", {
+        throw new AIProviderError(`${this.label} returned an invalid response.`, {
           code: "invalid_response",
           retryable: false,
           cause: error,
@@ -167,7 +179,7 @@ export class OpenAIProvider implements AIProvider {
           : undefined;
       if (typeof content !== "string" || content.trim() === "") {
         throw new AIProviderError(
-          "OpenAI returned an empty response.",
+          `${this.label} returned an empty response.`,
           { code: "invalid_response", retryable: false }
         );
       }
@@ -185,11 +197,14 @@ export class OpenAIProvider implements AIProvider {
         const providerError =
           error instanceof AIProviderError
             ? error
-            : new AIProviderError("OpenAI request failed unexpectedly.", {
-                code: "network",
-                retryable: true,
-                cause: error,
-              });
+            : new AIProviderError(
+                `${this.label} request failed unexpectedly.`,
+                {
+                  code: "network",
+                  retryable: true,
+                  cause: error,
+                }
+              );
 
         if (!providerError.retryable || attempt >= this.maxRetries) {
           throw providerError;
@@ -203,7 +218,7 @@ export class OpenAIProvider implements AIProvider {
       }
     }
 
-    throw new AIProviderError("OpenAI request failed.", {
+    throw new AIProviderError(`${this.label} request failed.`, {
       code: "unavailable",
       retryable: false,
     });
@@ -215,7 +230,7 @@ export class OpenAIProvider implements AIProvider {
         content.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "")
       );
     } catch (error) {
-      throw new AIProviderError("OpenAI returned malformed JSON.", {
+      throw new AIProviderError(`${this.label} returned malformed JSON.`, {
         code: "invalid_response",
         retryable: false,
         cause: error,
@@ -226,24 +241,18 @@ export class OpenAIProvider implements AIProvider {
   async analyzeGarment(
     input: GarmentAnalysisInput
   ): Promise<GarmentAnalysisSuggestion> {
+    const prompt = `Analyze this garment and return a single JSON object with only these optional keys: name (string), category (one of: ${ITEM_CATEGORIES.join(", ")}), subcategory (string), color (string), brand (string), size (string), fabric (string), care (string), styleCode (string), confidence (number between 0 and 1). Use lowercase category values. Do not add other keys or wrap the JSON in prose. Input: ${JSON.stringify(input)}`;
     return normalizeGarmentAnalysis(
-      this.parseJson(
-        await this.complete(
-          `Analyze this garment and return editable suggestion fields: ${JSON.stringify(input)}`
-        )
-      )
+      this.parseJson(await this.complete(prompt))
     );
   }
 
   async interpretStylingRequest(
     input: StylingRequestInput
   ): Promise<StylingRequestInterpretation> {
+    const prompt = `Interpret this styling request and return a single JSON object with only these keys: occasion (string), dressCode (one of: casual, smart-casual, formal), weatherContext (string), styles (string[]), colors (string[]), excludeTerms (string[]), featureItemIds (string[] containing only IDs from availableItemIds). Do not add other keys or wrap the JSON in prose. Input: ${JSON.stringify(input)}`;
     return normalizeStylingRequest(
-      this.parseJson(
-        await this.complete(
-          `Interpret this styling request and return editable constraints: ${JSON.stringify(input)}`
-        )
-      ),
+      this.parseJson(await this.complete(prompt)),
       input.availableItemIds
     );
   }
@@ -251,12 +260,9 @@ export class OpenAIProvider implements AIProvider {
   async explainOutfit(
     input: OutfitExplanationInput
   ): Promise<OutfitExplanation> {
+    const prompt = `Explain this outfit and return a single JSON object with only the key summary (string, at most 1000 characters). Do not add other keys or wrap the JSON in prose. Input: ${JSON.stringify(input)}`;
     return normalizeOutfitExplanation(
-      this.parseJson(
-        await this.complete(
-          `Explain this outfit and return editable text: ${JSON.stringify(input)}`
-        )
-      )
+      this.parseJson(await this.complete(prompt))
     );
   }
 }

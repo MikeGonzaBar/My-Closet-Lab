@@ -2,6 +2,7 @@ import "server-only";
 
 export const AI_DEFAULTS = {
   model: "gpt-4o-mini",
+  googleModel: "gemini-3.5-flash-lite",
   timeoutMs: 20_000,
   maxRetries: 2,
   retryBaseDelayMs: 250,
@@ -13,7 +14,7 @@ export const AI_LIMITS = {
   retryBaseDelayMs: { min: 0, max: 5_000 },
 } as const;
 
-export type AIProviderName = "mock" | "openai";
+export type AIProviderName = "mock" | "openai" | "google";
 
 export interface ResolvedAIConfig {
   provider: AIProviderName;
@@ -59,14 +60,30 @@ export function resolveAIConfig(
   env: Record<string, string | undefined> = process.env
 ): ResolvedAIConfig {
   const requestedProvider = (env.AI_PROVIDER ?? "").trim().toLowerCase();
-  const candidateKey =
+  const openAIKey =
     (env.AI_API_KEY ?? "").trim() || (env.OPENAI_API_KEY ?? "").trim();
-  const useOpenAI = requestedProvider === "openai" && candidateKey.length > 0;
+  const googleKey =
+    (env.GOOGLE_AI_STUDIO_KEY ?? "").trim() || (env.GEMINI_API_KEY ?? "").trim();
+  const wantsGoogle =
+    requestedProvider === "google" || requestedProvider === "gemini";
+
+  let provider: AIProviderName = "mock";
+  let apiKey: string | undefined;
+  if (requestedProvider === "openai" && openAIKey.length > 0) {
+    provider = "openai";
+    apiKey = openAIKey;
+  } else if (wantsGoogle && googleKey.length > 0) {
+    provider = "google";
+    apiKey = googleKey;
+  }
+
+  const fallbackModel =
+    provider === "google" ? AI_DEFAULTS.googleModel : AI_DEFAULTS.model;
 
   return {
-    provider: useOpenAI ? "openai" : "mock",
-    model: env.AI_MODEL?.trim() || AI_DEFAULTS.model,
-    ...(useOpenAI ? { apiKey: candidateKey } : {}),
+    provider,
+    model: env.AI_MODEL?.trim() || fallbackModel,
+    ...(apiKey ? { apiKey } : {}),
     timeoutMs: parseBoundedInteger(
       env.AI_TIMEOUT_MS,
       AI_DEFAULTS.timeoutMs,

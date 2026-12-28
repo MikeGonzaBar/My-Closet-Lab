@@ -7,6 +7,7 @@ import {
 } from "../../src/lib/ai/config";
 import { AIProviderError } from "../../src/lib/ai/errors";
 import { getAIProvider } from "../../src/lib/ai/provider";
+import { GoogleAIStudioProvider } from "../../src/lib/ai/providers/google";
 import { OpenAIProvider } from "../../src/lib/ai/providers/openai";
 
 const FAKE_API_KEY = "sk-test-never-real-key";
@@ -59,6 +60,23 @@ test("AI config defaults to mock without keys and parses server settings", () =>
   });
   assert.equal(fallbackKey.provider, "openai");
   assert.equal(fallbackKey.apiKey, "sk-openai-fallback");
+
+  const google = resolveAIConfig({
+    AI_PROVIDER: " Google ",
+    GOOGLE_AI_STUDIO_KEY: "gm-google-key",
+  });
+  assert.equal(google.provider, "google");
+  assert.equal(google.apiKey, "gm-google-key");
+  assert.equal(google.model, AI_DEFAULTS.googleModel);
+
+  const googleFallback = resolveAIConfig({
+    AI_PROVIDER: "gemini",
+    GEMINI_API_KEY: "gm-fallback-key",
+    AI_MODEL: "gemini-custom",
+  });
+  assert.equal(googleFallback.provider, "google");
+  assert.equal(googleFallback.apiKey, "gm-fallback-key");
+  assert.equal(googleFallback.model, "gemini-custom");
 });
 
 test("AI config falls back for missing keys/unknown providers and bounds numbers", () => {
@@ -75,11 +93,15 @@ test("AI config falls back for missing keys/unknown providers and bounds numbers
   assert.equal(blankKey.apiKey, undefined);
 
   const unknown = resolveAIConfig({
-    AI_PROVIDER: "gemini",
-    GEMINI_API_KEY: "not-used-by-this-adapter",
+    AI_PROVIDER: "anthropic",
+    ANTHROPIC_API_KEY: "not-used-by-this-adapter",
   });
   assert.equal(unknown.provider, "mock");
   assert.equal(unknown.apiKey, undefined);
+
+  const googleWithoutKey = resolveAIConfig({ AI_PROVIDER: "google" });
+  assert.equal(googleWithoutKey.provider, "mock");
+  assert.equal(googleWithoutKey.apiKey, undefined);
 
   const mockWithKey = resolveAIConfig({
     AI_PROVIDER: "mock",
@@ -87,6 +109,13 @@ test("AI config falls back for missing keys/unknown providers and bounds numbers
   });
   assert.equal(mockWithKey.provider, "mock");
   assert.equal(mockWithKey.apiKey, undefined);
+
+  const mockWithGoogleKey = resolveAIConfig({
+    AI_PROVIDER: "mock",
+    GOOGLE_AI_STUDIO_KEY: "gm-google-key",
+  });
+  assert.equal(mockWithGoogleKey.provider, "mock");
+  assert.equal(mockWithGoogleKey.apiKey, undefined);
 
   const clamped = resolveAIConfig({
     AI_TIMEOUT_MS: "250",
@@ -114,7 +143,7 @@ test("AI config falls back for missing keys/unknown providers and bounds numbers
   assert.equal(invalid.retryBaseDelayMs, AI_DEFAULTS.retryBaseDelayMs);
 });
 
-test("getAIProvider selects mock/openai and falls back without keys", async () => {
+test("getAIProvider selects mock/openai/google and falls back without keys", async () => {
   const mock = getAIProvider({ AI_PROVIDER: "mock" });
   assert.equal(mock.name, "mock");
   const fallback = getAIProvider({ AI_PROVIDER: "openai" });
@@ -124,6 +153,12 @@ test("getAIProvider selects mock/openai and falls back without keys", async () =
     AI_API_KEY: FAKE_API_KEY,
   });
   assert.equal(openai.name, "openai");
+  const google = getAIProvider({
+    AI_PROVIDER: "google",
+    GOOGLE_AI_STUDIO_KEY: "gm-google-key",
+  });
+  assert.equal(google.name, "google");
+  assert.ok(google instanceof GoogleAIStudioProvider);
 
   const suggestion = await fallback.analyzeGarment({
     textContext: "Charcoal wool overcoat",
@@ -131,6 +166,47 @@ test("getAIProvider selects mock/openai and falls back without keys", async () =
   assert.equal(suggestion.name, "Charcoal wool overcoat");
   assert.equal(suggestion.confidence, 0.5);
   assert.equal(suggestion.requiresReview, true);
+});
+
+test("Google AI Studio uses the OpenAI-compatible endpoint and auth", async () => {
+  const requests: Array<{ url: string; init?: RequestInit }> = [];
+  const provider = new GoogleAIStudioProvider(
+    "gm-test-key",
+    "gemini-3.5-flash-lite",
+    {
+      timeoutMs: 1_000,
+      maxRetries: 0,
+      fetchImpl: async (input, init) => {
+        requests.push({ url: String(input), init });
+        return completion(
+          JSON.stringify({
+            styles: ["Minimalist"],
+            colors: ["Indigo"],
+            excludeTerms: ["denim"],
+            occasion: "dinner",
+            requiresReview: false,
+          })
+        );
+      },
+    }
+  );
+
+  const result = await provider.interpretStylingRequest({
+    prompt: "Minimalist dinner, no denim",
+    availableItemIds: ["item-1"],
+  });
+  assert.equal(result.requiresReview, true);
+  assert.deepEqual(result.styles, ["Minimalist"]);
+  assert.equal(requests.length, 1);
+  assert.equal(
+    requests[0].url,
+    "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+  );
+  const headers = requests[0].init?.headers as Record<string, string>;
+  assert.equal(headers.Authorization, "Bearer gm-test-key");
+  const body = JSON.parse(String(requests[0].init?.body));
+  assert.equal(body.model, "gemini-3.5-flash-lite");
+  assert.deepEqual(body.response_format, { type: "json_object" });
 });
 
 test("OpenAI retries transient 500/429 failures with exponential backoff", async () => {
