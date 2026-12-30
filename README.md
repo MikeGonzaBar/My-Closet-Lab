@@ -85,7 +85,7 @@ Open `http://localhost:3000`. New signups receive profile/preferences rows throu
 | `pnpm build` / `pnpm start` | Production build / serve |
 | `pnpm test:unit` | AI provider/output, recommendation-engine, and weather-formatting unit tests (no server or keys needed) |
 | `pnpm test` | Live integration API/Storage/RLS matrix (see below) |
-| `pnpm test:e2e` | Headless browser smoke flow for `/profile` (see below) |
+| `pnpm test:e2e` | Headless browser flows for `/profile`, Discover saved inspiration, and Home weather states (see below) |
 
 ### AI provider configuration (`pnpm test:unit`)
 
@@ -153,7 +153,10 @@ The suite reads `.env.local` for `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABA
 
 ### Browser E2E (`pnpm test:e2e`)
 
-`tests/e2e/browser-smoke.test.mjs` launches headless Edge/Chrome with the Chrome DevTools Protocol and runs the `/profile` experience at 1440×900 and 390×844 in light and dark themes. Each scenario signs in through `/login`, saves account preferences and measurements through the UI/API, exports account JSON, checks layout/overflow/theme/console errors, confirms account deletion, and verifies the Auth user is gone. It creates and deletes its own temporary users. Use the same `TEST_BASE_URL` setup as integration tests; set `BROWSER_PATH` if Edge/Chrome is not auto-detected.
+The browser suite shares CDP launch/cleanup helpers in `tests/helpers/browser-driver.mjs`, which finds headless Edge/Chrome, connects over CDP, tracks unexpected browser errors, and removes temporary users. Use the same `TEST_BASE_URL` setup as integration tests; set `BROWSER_PATH` if Edge/Chrome is not auto-detected. Both files create and clean up their own temporary users.
+
+- `tests/e2e/browser-smoke.test.mjs` runs the `/profile` experience at 1440×900 and 390×844 in light and dark themes. Each scenario signs in through `/login`, saves account preferences and measurements through the UI/API, exports account JSON, checks layout/overflow/theme/console errors, confirms account deletion, and verifies the Auth user is gone.
+- `tests/e2e/discover-weather.test.mjs` covers the live Discover flow (save a link with a note, confirm every/sample previews remain static and labelled, reload to verify persistence, check `/api/profile/export`, remove it, and confirm the empty state plus database rows) and deterministic Home weather states. The weather test intercepts `GET /api/weather` with CDP `Fetch` fixtures so it does not depend on upstream Open-Meteo: it checks Fahrenheit and metric rendering, missing-location/unavailable/network-failure fallbacks, and that the dashboard still renders with no alert or weather copy. Runtime errors, unexpected 422s, and unexpected failed requests fail the test.
 
 ### Supabase/RLS verification
 

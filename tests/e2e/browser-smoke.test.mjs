@@ -1,89 +1,20 @@
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import {
-  existsSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-} from "node:fs";
-import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import test from "node:test";
+import {
+  cleanupUser,
+  createAdminClient,
+  launchBrowser,
+  loadTestEnvironment,
+  SET_INPUT_HELPER,
+  sleep,
+  TEST_PASSWORD,
+} from "../helpers/browser-driver.mjs";
 
-const require = createRequire(import.meta.url);
-const { createClient } = require("@supabase/supabase-js");
-
-function loadEnvFile() {
-  try {
-    const file = fileURLToPath(new URL("../../.env.local", import.meta.url));
-    const parsed = {};
-    for (const rawLine of readFileSync(file, "utf8")
-      .replace(/^\uFEFF/, "")
-      .split(/\r?\n/)) {
-      const line = rawLine.trim();
-      if (!/^[A-Za-z_][A-Za-z0-9_]*=/.test(line)) continue;
-      const index = line.indexOf("=");
-      let value = line.slice(index + 1).trim();
-      if (
-        (value.startsWith('"') && value.endsWith('"')) ||
-        (value.startsWith("'") && value.endsWith("'"))
-      ) {
-        value = value.slice(1, -1);
-      }
-      parsed[line.slice(0, index)] = value;
-    }
-    return parsed;
-  } catch {
-    return {};
-  }
-}
-
-for (const [key, value] of Object.entries(loadEnvFile())) {
-  if (process.env[key] === undefined) process.env[key] = value;
-}
-
-const BASE_URL = (process.env.TEST_BASE_URL || "http://localhost:3000").replace(
-  /\/+$/,
-  ""
-);
-const SUPABASE_URL = (process.env.NEXT_PUBLIC_SUPABASE_URL || "").replace(
-  /\/+$/,
-  ""
-);
-const ANON_KEY = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || "";
-const SERVICE_KEY = process.env.SUPABASE_SECRET_KEY || "";
-const PASSWORD = "Phase3D-E2E-Pass!42";
-
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-function findBrowser() {
-  const candidates = [
-    process.env.BROWSER_PATH,
-    "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
-    "C:/Program Files/Microsoft/Edge/Application/msedge.exe",
-    "C:/Program Files/Google/Chrome/Application/chrome.exe",
-    "C:/Program Files (x86)/Google/Chrome/Application/chrome.exe",
-    "/usr/bin/google-chrome",
-    "/usr/bin/chromium",
-    "/usr/bin/chromium-browser",
-    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-  ].filter(Boolean);
-  return candidates.find((candidate) => existsSync(candidate)) ?? null;
-}
-
-assert.ok(SUPABASE_URL, "NEXT_PUBLIC_SUPABASE_URL is required");
-assert.ok(ANON_KEY, "NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY is required");
-assert.ok(
-  SERVICE_KEY,
-  "SUPABASE_SECRET_KEY is required (set it in .env.local, never commit it)"
-);
-
-const admin = createClient(SUPABASE_URL, SERVICE_KEY, {
-  auth: { autoRefreshToken: false, persistSession: false },
-});
+const env = loadTestEnvironment();
+const BASE_URL = env.BASE_URL;
+const PASSWORD = TEST_PASSWORD;
+const admin = createAdminClient(env);
 
 test("Phase 3D live /profile browser flow across desktop/mobile and light/dark", async () => {
   const server = await fetch(`${BASE_URL}/login`).catch(() => null);
@@ -92,228 +23,13 @@ test("Phase 3D live /profile browser flow across desktop/mobile and light/dark",
     `Expected the app at ${BASE_URL} (start the build and set TEST_BASE_URL)`
   );
 
-  const browserPath = findBrowser();
-  assert.ok(
-    browserPath,
-    "No Edge/Chrome binary found; set BROWSER_PATH for the E2E test"
-  );
-
-  const profileDir = mkdtempSync(join(tmpdir(), "mcl-e2e-"));
-  const debugPort = 9300 + Math.floor(Math.random() * 400);
-  const browser = spawn(
-    browserPath,
-    [
-      "--headless=new",
-      "--disable-gpu",
-      "--no-first-run",
-      "--no-default-browser-check",
-      "--hide-scrollbars",
-      `--remote-debugging-port=${debugPort}`,
-      `--user-data-dir=${profileDir}`,
-      "about:blank",
-    ],
-    { stdio: "ignore" }
-  );
-
-  let ws;
-  let nextId = 0;
-  const pending = new Map();
-  const listeners = [];
-  let errors = [];
+  const session = await launchBrowser();
+  const { send, evaluate, waitFor, navigate, clickTheme, waitForNotice } =
+    session;
+  const setInputHelper = SET_INPUT_HELPER;
   const createdIds = [];
 
-  function send(method, params = {}) {
-    const id = ++nextId;
-    return new Promise((resolve, reject) => {
-      pending.set(id, { resolve, reject });
-      ws.send(JSON.stringify({ id, method, params }));
-    });
-  }
-
-  async function evaluate(expression) {
-    const result = await send("Runtime.evaluate", {
-      expression,
-      awaitPromise: true,
-      returnByValue: true,
-    });
-    if (result.exceptionDetails) {
-      throw new Error(
-        result.exceptionDetails.exception?.description ||
-          result.exceptionDetails.text ||
-          "evaluate failed"
-      );
-    }
-    return result.result?.value;
-  }
-
-  async function waitFor(fn, timeout = 20000, label = "condition") {
-    const start = Date.now();
-    while (Date.now() - start < timeout) {
-      const value = await fn();
-      if (value) return value;
-      await sleep(150);
-    }
-    throw new Error(`Timed out waiting for ${label}`);
-  }
-
-  async function cleanupUser(userId) {
-    try {
-      const bucket = admin.storage.from("closet-images");
-      const paths = [];
-      async function walk(prefix) {
-        let offset = 0;
-        while (true) {
-          const { data, error } = await bucket.list(prefix, {
-            limit: 100,
-            offset,
-          });
-          if (error || !data || data.length === 0) break;
-          for (const entry of data) {
-            const full = `${prefix}/${entry.name}`;
-            if (entry.id) paths.push(full);
-            else await walk(full);
-          }
-          if (data.length < 100) break;
-          offset += data.length;
-        }
-      }
-      await walk(userId);
-      if (paths.length > 0) await bucket.remove(paths);
-    } catch {
-      // Best-effort cleanup; the auth delete below still runs.
-    }
-    try {
-      await admin.auth.admin.deleteUser(userId);
-    } catch {
-      // User may already have been deleted through the browser flow.
-    }
-  }
-
-  const setInputHelper = `
-    const setVal = (el, value) => {
-      const proto = el.tagName === "SELECT"
-        ? HTMLSelectElement.prototype
-        : el.tagName === "TEXTAREA"
-          ? HTMLTextAreaElement.prototype
-          : HTMLInputElement.prototype;
-      Object.getOwnPropertyDescriptor(proto, "value").set.call(el, value);
-      el.dispatchEvent(new Event(el.tagName === "SELECT" ? "change" : "input", { bubbles: true }));
-    };
-  `;
-
-  async function navigate(url) {
-    await send("Page.navigate", { url });
-    await sleep(250);
-    await waitFor(
-      async () => (await evaluate("document.readyState")) === "complete",
-      20000,
-      url
-    );
-    await sleep(700);
-  }
-
-  async function clickTheme(name) {
-    const clicked = await evaluate(`(() => {
-      const radio = Array.from(document.querySelectorAll('[role="radio"]')).find((button) => {
-        const label = (button.getAttribute("aria-label") || button.textContent || "").trim().toLowerCase();
-        const rect = button.getBoundingClientRect();
-        return label.startsWith(${JSON.stringify(name)}) && rect.width > 0 && rect.height > 0;
-      });
-      if (!radio) return false;
-      radio.click();
-      return true;
-    })()`);
-    assert.ok(clicked, `theme control for ${name} exists`);
-  }
-
-  async function waitForNotice(text) {
-    await waitFor(
-      async () =>
-        await evaluate(`(() => {
-          const status = document.querySelector('[role="status"]');
-          return !!status && (status.textContent || "").includes(${JSON.stringify(text)});
-        })()`),
-      15000,
-      `notice "${text}"`
-    );
-  }
-
   try {
-    await waitFor(async () => {
-      try {
-        const response = await fetch(
-          `http://127.0.0.1:${debugPort}/json/version`
-        );
-        return response.ok;
-      } catch {
-        return false;
-      }
-    }, 15000, "browser devtools endpoint");
-
-    const targetResponse = await fetch(
-      `http://127.0.0.1:${debugPort}/json/new?about:blank`,
-      { method: "PUT" }
-    );
-    const target = await targetResponse.json();
-    ws = new WebSocket(target.webSocketDebuggerUrl);
-    await new Promise((resolve, reject) => {
-      ws.addEventListener("open", resolve);
-      ws.addEventListener("error", reject);
-    });
-    ws.addEventListener("message", (event) => {
-      const message = JSON.parse(event.data);
-      if (message.id) {
-        const waiter = pending.get(message.id);
-        if (waiter) {
-          pending.delete(message.id);
-          if (message.error) waiter.reject(new Error(JSON.stringify(message.error)));
-          else waiter.resolve(message.result);
-        }
-        return;
-      }
-      for (const listener of listeners) listener(message);
-    });
-
-    await send("Page.enable");
-    await send("Runtime.enable");
-    await send("Log.enable");
-    await send("Network.enable");
-
-    listeners.push((message) => {
-      if (message.method === "Runtime.exceptionThrown") {
-        errors.push(
-          `exception: ${message.params?.exceptionDetails?.text ?? "unknown"}`
-        );
-      } else if (
-        message.method === "Runtime.consoleAPICalled" &&
-        message.params.type === "error"
-      ) {
-        errors.push(
-          `console: ${(message.params.args ?? [])
-            .map((arg) => arg.value ?? arg.description ?? "")
-            .join(" ")
-            .slice(0, 200)}`
-        );
-      } else if (
-        message.method === "Log.entryAdded" &&
-        message.params.entry.level === "error"
-      ) {
-        errors.push(`log: ${message.params.entry.text.slice(0, 200)}`);
-      } else if (
-        message.method === "Network.responseReceived" &&
-        message.params.response.status === 422
-      ) {
-        errors.push(`network: 422 on ${message.params.response.url}`);
-      } else if (
-        message.method === "Network.loadingFailed" &&
-        !message.params.canceled
-      ) {
-        errors.push(
-          `network: ${message.params.errorText} ${message.params.type}`
-        );
-      }
-    });
-
     const scenarios = [
       {
         name: "desktop-light",
@@ -350,7 +66,7 @@ test("Phase 3D live /profile browser flow across desktop/mobile and light/dark",
     ];
 
     for (const scenario of scenarios) {
-      errors = [];
+      session.resetErrors();
       const suffix = `${Date.now()}.${randomUUID().slice(0, 8)}`;
       const email = `phase3d.e2e.${suffix}.${scenario.name}@example.com`;
       const { data: created, error: createError } =
@@ -374,21 +90,10 @@ test("Phase 3D live /profile browser flow across desktop/mobile and light/dark",
         enabled: scenario.mobile,
       });
 
-      await navigate(`${BASE_URL}/login`);
-      const loginResult = await evaluate(`(() => {
-        ${setInputHelper}
-        const emailInput = document.querySelector('input[type="email"]');
-        const passwordInput = document.querySelector('input[type="password"]');
-        if (!emailInput || !passwordInput) return "missing-form";
-        setVal(emailInput, ${JSON.stringify(email)});
-        setVal(passwordInput, ${JSON.stringify(PASSWORD)});
-        document.querySelector('button[type="submit"]')?.click();
-        return "submitted";
-      })()`);
-      assert.equal(loginResult, "submitted", `${scenario.name}: login form`);
-      await waitFor(
-        async () => (await evaluate("location.pathname")) !== "/login",
-        20000,
+      await session.login(email, PASSWORD);
+      assert.notEqual(
+        await evaluate("location.pathname"),
+        "/login",
         `${scenario.name}: login redirect`
       );
 
@@ -649,35 +354,13 @@ test("Phase 3D live /profile browser flow across desktop/mobile and light/dark",
       assert.ifError(profileError);
       assert.equal(profileRows.length, 0, `${scenario.name}: owned rows removed`);
 
-      assert.deepEqual(errors, [], `${scenario.name}: zero browser errors`);
+      assert.deepEqual(session.getErrors(), [], `${scenario.name}: zero browser errors`);
       console.log(
         `E2E PASS ${scenario.name}: ${layout.viewport.join("x")} ${layout.bg}, export ${exported.measurements} measurement(s), account deleted`
       );
     }
   } finally {
-    try {
-      ws?.close();
-    } catch {
-      // ignore socket close failures
-    }
-    try {
-      spawnSync("taskkill", ["/pid", String(browser.pid), "/T", "/F"], {
-        stdio: "ignore",
-      });
-    } catch {
-      // ignore process cleanup failures
-    }
-    try {
-      browser.kill();
-    } catch {
-      // ignore
-    }
-    await sleep(300);
-    try {
-      rmSync(profileDir, { recursive: true, force: true });
-    } catch {
-      // ignore temp cleanup failures
-    }
-    for (const id of createdIds) await cleanupUser(id);
+    await session.close();
+    for (const id of createdIds) await cleanupUser(admin, id);
   }
 });
