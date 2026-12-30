@@ -2,7 +2,6 @@ import { Suspense, type ReactNode } from "react";
 import { AppSidebar } from "@/components/layout/app-sidebar";
 import { MobileBottomNav } from "@/components/layout/mobile-bottom-nav";
 import { MobileHeader } from "@/components/layout/mobile-header";
-import { StoreHydrator } from "@/components/layout/store-hydrator";
 import { createClient } from "@/lib/supabase/server";
 import { connection } from "next/server";
 
@@ -82,7 +81,6 @@ export default function DashboardLayout({
 }: Readonly<{ children: ReactNode }>) {
   return (
     <div className="flex min-h-dvh w-full bg-background">
-      <StoreHydrator />
       <Suspense fallback={<SidebarFallback />}>
         <AuthenticatedSidebar />
       </Suspense>

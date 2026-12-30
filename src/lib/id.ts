@@ -1,9 +1,3 @@
-/** Generates a short unique id for mock rows created in the browser. */
-export function createId(prefix: string): string {
-  const randomPart = createUuid();
-  return `${prefix}-${randomPart}`;
-}
-
 /** Generates a RFC 4122 v4 UUID in secure and non-secure browser contexts. */
 export function createUuid(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {

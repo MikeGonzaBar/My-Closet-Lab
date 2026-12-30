@@ -1,9 +1,8 @@
 /**
  * Domain types for My Closet Lab.
  *
- * These types mirror the 13-table PRD schema 1:1 (plus the single-user mock
- * database envelope) so the UI-first `localStorage` repositories can be swapped
- * for Supabase-backed API implementations without changing component code.
+ * These types mirror the 13-table Supabase schema used by the live API routes
+ * and UI views.
  */
 
 /* -------------------------------------------------------------------------- */
@@ -327,31 +326,7 @@ export interface SavedInspiration {
   notes: string | null;
   /** Owned wardrobe items that visually echo this inspiration. */
   matchedItemIds: string[];
-  /** True for clearly-labelled sample preview entries until Phase 7. */
+  /** True for clearly-labelled sample preview entries. */
   isPreview: boolean;
   createdAt: string;
 }
-
-/* -------------------------------------------------------------------------- */
-/* Mock database envelope (used by `src/data/mock-store.ts`)                  */
-/* -------------------------------------------------------------------------- */
-
-export interface MockDatabase {
-  schemaVersion: number;
-  profile: Profile;
-  preferences: StylePreferences;
-  bodyMeasurements: BodyMeasurement[];
-  wardrobeItems: WardrobeItem[];
-  itemImages: ItemImage[];
-  garmentMeasurements: GarmentMeasurement[];
-  recommendationBatches: RecommendationBatch[];
-  outfits: Outfit[];
-  outfitItems: OutfitItem[];
-  outfitFeedback: OutfitFeedback[];
-  itemEvents: ItemEvent[];
-  occasionRequests: OccasionRequest[];
-  savedInspiration: SavedInspiration[];
-}
-
-/** The signed-in mock user. Swapped for `auth.uid()` in Phase 2. */
-export const MOCK_USER_ID = "user-alex-rivera";

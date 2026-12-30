@@ -4,6 +4,8 @@ My Closet Lab is a wardrobe planning PWA built with Next.js 16 (App Router), Rea
 
 Wardrobe items, primary/tag photos, profile preferences, and body measurements are stored per signed-in user in Supabase. Private photos live in the `closet-images` bucket and are only served to the owner through short-lived signed URLs.
 
+All UI screens read and write through the live Supabase-backed API routes; there is no browser `localStorage` mock database. The deterministic AI `mock` provider (used for offline tests and as a fallback when no provider key is configured) and the static `/images/mock/*.webp` sample previews used by Discover and sample uploads are intentional and are not persisted user data.
+
 ## Requirements
 
 - Node.js 20.9+ for the app (`pnpm test:unit` uses Node's native TypeScript stripping and requires Node 22.18+; developed on Node 26.15.1)

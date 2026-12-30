@@ -1,7 +1,10 @@
 import "server-only";
 
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { createEngineBatchRecords } from "@/features/outfits/engine-batch";
+import {
+  createEngineBatchRecords,
+  type EngineBatchInput,
+} from "@/features/outfits/engine-batch";
 import { mapClosetItem, type ClosetItemRow } from "@/features/closet/live-mappers";
 import {
   applySignedUrlsToOutfitRows,
@@ -9,7 +12,7 @@ import {
   collectEmbeddedWardrobeRows,
   type OutfitRow,
 } from "@/features/outfits/live-mappers";
-import type { OutfitView } from "@/features/outfits/selectors";
+import type { OutfitView } from "@/features/outfits/types";
 import { withSignedClosetRows } from "@/lib/storage/closet-images";
 import { weatherRecommendationContext } from "@/features/weather/format";
 import {
@@ -21,7 +24,6 @@ import { createUuid } from "@/lib/id";
 import type {
   BodyMeasurement,
   ItemEvent,
-  MockDatabase,
   Outfit,
   OutfitConstraints,
   OutfitFeedback,
@@ -45,21 +47,6 @@ function stringArray(value: unknown): string[] {
   return Array.isArray(value)
     ? value.filter((entry): entry is string => typeof entry === "string")
     : [];
-}
-
-function emptyProfile(userId: string): MockDatabase["profile"] {
-  const now = new Date().toISOString();
-  return {
-    id: userId,
-    userId,
-    displayName: "",
-    email: "",
-    initials: "MC",
-    unitPreference: "in",
-    location: null,
-    createdAt: now,
-    updatedAt: now,
-  };
 }
 
 function mapPreferences(
@@ -156,30 +143,22 @@ function mapOutfitHistoryRow(row: Record<string, unknown>): Outfit {
   };
 }
 
-function emptyDatabase(userId: string): MockDatabase {
+function emptyEngineInputs(userId: string): EngineBatchInput {
   return {
-    schemaVersion: 1,
-    profile: emptyProfile(userId),
     preferences: mapPreferences(null, userId),
     bodyMeasurements: [],
     wardrobeItems: [],
-    itemImages: [],
-    garmentMeasurements: [],
-    recommendationBatches: [],
     outfits: [],
-    outfitItems: [],
-    itemEvents: [],
     outfitFeedback: [],
-    occasionRequests: [],
-    savedInspiration: [],
+    itemEvents: [],
   };
 }
 
 /** Loads the engine inputs for one user from live Supabase tables. */
-export async function loadEngineDatabase(
+export async function loadEngineInputs(
   supabase: Db,
   userId: string
-): Promise<{ db: MockDatabase; error: string | null }> {
+): Promise<{ input: EngineBatchInput; error: string | null }> {
   const [
     wardrobeRes,
     prefsRes,
@@ -216,7 +195,7 @@ export async function loadEngineDatabase(
     eventsRes.error?.message ||
     null;
   if (firstError) {
-    return { db: emptyDatabase(userId), error: firstError };
+    return { input: emptyEngineInputs(userId), error: firstError };
   }
 
   const signedRows = await withSignedClosetRows(
@@ -227,8 +206,8 @@ export async function loadEngineDatabase(
     mapClosetItem(row as unknown as ClosetItemRow)
   );
 
-  const db: MockDatabase = {
-    ...emptyDatabase(userId),
+  const input: EngineBatchInput = {
+    ...emptyEngineInputs(userId),
     preferences: mapPreferences(
       (prefsRes.data as Record<string, unknown> | null) ?? null,
       userId
@@ -248,7 +227,7 @@ export async function loadEngineDatabase(
     ),
   };
 
-  return { db, error: null };
+  return { input, error: null };
 }
 
 export interface PersistBatchOptions {
@@ -279,11 +258,11 @@ export async function createAndPersistBatch(
   const localDate = localDateKey(now);
   const batchId = createUuid();
 
-  const { db, error: loadError } = await loadEngineDatabase(supabase, userId);
+  const { input, error: loadError } = await loadEngineInputs(supabase, userId);
   if (loadError) return { batchId, error: loadError };
 
   const records = createEngineBatchRecords({
-    db,
+    input,
     batchId,
     localDate,
     now: nowIso,

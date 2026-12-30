@@ -1,5 +1,5 @@
 import { daysSince } from "@/lib/dates";
-import type { MockDatabase, WardrobeItem } from "@/types/domain";
+import type { WardrobeItem } from "@/types/domain";
 
 export interface WardrobeSnapshot {
   /** Available pieces ready to wear right now. */
@@ -21,10 +21,10 @@ export interface WardrobeSnapshot {
 const NEGLECT_AFTER_DAYS = 21;
 
 export function getWardrobeSnapshot(
-  db: Pick<MockDatabase, "wardrobeItems">,
+  wardrobeItems: readonly WardrobeItem[],
   now: Date = new Date()
 ): WardrobeSnapshot {
-  const active = db.wardrobeItems.filter((item) => item.status !== "archived");
+  const active = wardrobeItems.filter((item) => item.status !== "archived");
   const available = active.filter((item) => item.status === "available");
   const wornRecently = available.filter(
     (item) => item.lastWornAt && daysSince(item.lastWornAt, now) < 30
@@ -70,10 +70,4 @@ export function getWardrobeSnapshot(
     neglectedItem,
     neglectedDays,
   };
-}
-
-export function countPieces(
-  db: Pick<MockDatabase, "wardrobeItems">
-): number {
-  return db.wardrobeItems.filter((item) => item.status !== "archived").length;
 }

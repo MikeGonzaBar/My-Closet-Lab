@@ -1,35 +1,52 @@
-import type { BatchRecords } from "@/data/outfit-templates";
 import { CATEGORY_TO_ROLE } from "@/lib/catalog";
 import { generateCandidates } from "@/lib/recommendations/engine";
 import type { CandidateOutfit, EngineState } from "@/lib/recommendations/types";
-import {
-  MOCK_USER_ID,
-  type ItemCategory,
-  type MockDatabase,
-  type Outfit,
-  type OutfitConstraints,
-  type OutfitItem,
-  type OutfitRole,
-  type OutfitSource,
-  type RecommendationBatch,
-  type WardrobeItem,
+import type {
+  BodyMeasurement,
+  ItemCategory,
+  ItemEvent,
+  Outfit,
+  OutfitConstraints,
+  OutfitFeedback,
+  OutfitItem,
+  OutfitRole,
+  OutfitSource,
+  RecommendationBatch,
+  StylePreferences,
+  WardrobeItem,
 } from "@/types/domain";
 import { isItemExcludedByConstraints } from "./request-constraints";
 
+/** Engine inputs loaded from the live wardrobe/history tables. */
+export interface EngineBatchInput {
+  wardrobeItems: WardrobeItem[];
+  bodyMeasurements: BodyMeasurement[];
+  preferences: StylePreferences;
+  outfits: Outfit[];
+  outfitFeedback: OutfitFeedback[];
+  itemEvents: ItemEvent[];
+}
+
+export interface BatchRecords {
+  batch: RecommendationBatch;
+  outfits: Outfit[];
+  outfitItems: OutfitItem[];
+}
+
 export interface CreateEngineBatchRecordsInput {
-  db: MockDatabase;
+  input: EngineBatchInput;
   batchId: string;
   localDate: string;
   now: string;
   source: OutfitSource;
   prompt?: string | null;
   constraints?: OutfitConstraints | null;
-  /** User id to stamp on created rows (defaults to the mock user id). */
-  userId?: string;
+  /** User id to stamp on created rows. */
+  userId: string;
   /**
    * Optional id factory for outfit / outfit_item primary keys. Live API passes
-   * a UUID factory so rows satisfy Postgres uuid columns; mock keeps readable
-   * composite ids when omitted.
+   * a UUID factory so rows satisfy Postgres uuid columns; tests may omit it to
+   * keep readable composite ids.
    */
   idFactory?: () => string;
   /** Skips the leading ranked outfits so "another batch" visibly rotates. */
@@ -145,10 +162,10 @@ function toEngineConstraints(
 
 /**
  * Builds a complete batch with the recommendation engine. Pure: it reads the
- * database snapshot but writes nothing, so the repository controls events.
+ * engine input snapshot but writes nothing, so the caller controls persistence.
  */
 export function createEngineBatchRecords({
-  db,
+  input,
   batchId,
   localDate,
   now,
@@ -160,10 +177,9 @@ export function createEngineBatchRecords({
   offset = 0,
   limit = 5,
 }: CreateEngineBatchRecordsInput): BatchRecords {
-  const effectiveUserId = userId ?? MOCK_USER_ID;
   const batch: RecommendationBatch = {
     id: batchId,
-    userId: effectiveUserId,
+    userId,
     localDate,
     source,
     prompt,
@@ -173,13 +189,13 @@ export function createEngineBatchRecords({
 
   const state: EngineState = {
     now,
-    wardrobeItems: db.wardrobeItems,
-    bodyMeasurements: db.bodyMeasurements,
-    stylePreferences: db.preferences,
+    wardrobeItems: input.wardrobeItems,
+    bodyMeasurements: input.bodyMeasurements,
+    stylePreferences: input.preferences,
     history: {
-      outfits: db.outfits,
-      feedback: db.outfitFeedback,
-      events: db.itemEvents,
+      outfits: input.outfits,
+      feedback: input.outfitFeedback,
+      events: input.itemEvents,
     },
     constraints: toEngineConstraints(constraints),
   };
@@ -209,7 +225,7 @@ export function createEngineBatchRecords({
       : `${batchId}-outfit-${index + 1}`;
     outfits.push({
       id: outfitId,
-      userId: effectiveUserId,
+      userId,
       batchId,
       title: buildTitle(candidate),
       score: candidate.score,
@@ -231,7 +247,7 @@ export function createEngineBatchRecords({
       const role = CATEGORY_TO_ROLE[item.category];
       outfitItems.push({
         id: idFactory ? idFactory() : `${outfitId}-${role}`,
-        userId: effectiveUserId,
+        userId,
         outfitId,
         itemId: item.id,
         role,

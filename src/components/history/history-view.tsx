@@ -9,7 +9,7 @@ import {
   History,
   RotateCcw,
 } from "lucide-react";
-import type { OutfitView } from "@/features/outfits/selectors";
+import type { OutfitView } from "@/features/outfits/types";
 import { formatShortDate } from "@/lib/dates";
 import { shouldBypassImageOptimization, cn } from "@/lib/utils";
 

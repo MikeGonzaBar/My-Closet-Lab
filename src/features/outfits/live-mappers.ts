@@ -12,7 +12,7 @@ import type {
   RecommendationBatch,
   WardrobeItem,
 } from "@/types/domain";
-import type { OutfitView } from "@/features/outfits/selectors";
+import type { OutfitView } from "@/features/outfits/types";
 
 /**
  * Row shapes returned by the live `/api/outfits` endpoints (snake_case columns

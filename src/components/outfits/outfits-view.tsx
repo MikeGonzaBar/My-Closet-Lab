@@ -29,7 +29,7 @@ import {
 import type {
   OutfitReaction,
   OutfitView,
-} from "@/features/outfits/selectors";
+} from "@/features/outfits/types";
 import { ROLE_LABELS, STATUS_META, ROLE_TO_CATEGORIES } from "@/lib/catalog";
 import { formatShortDate, parseLocalDateKey } from "@/lib/dates";
 import { cn, shouldBypassImageOptimization } from "@/lib/utils";

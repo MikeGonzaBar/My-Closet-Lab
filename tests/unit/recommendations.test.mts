@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createSeedDatabase } from "../../src/data/seed";
-import { createEngineBatchRecords } from "../../src/features/outfits/engine-batch";
+import {
+  createEngineBatchRecords,
+  type EngineBatchInput,
+} from "../../src/features/outfits/engine-batch";
 import { CATEGORY_TO_ROLE } from "../../src/lib/catalog";
 import { generateCandidates } from "../../src/lib/recommendations/engine";
 import type { EngineState } from "../../src/lib/recommendations/types";
@@ -88,6 +90,20 @@ function makeState(
 
 function idsOf(items: readonly WardrobeItem[]): string[] {
   return items.map((item) => item.id).sort();
+}
+
+function makeEngineInput(
+  overrides: Partial<EngineBatchInput> = {}
+): EngineBatchInput {
+  return {
+    wardrobeItems: [],
+    bodyMeasurements: [],
+    preferences: BASE_PREFERENCES,
+    outfits: [],
+    outfitFeedback: [],
+    itemEvents: [],
+    ...overrides,
+  };
 }
 
 test("one-piece items substitute for top + bottom in outfit structure", () => {
@@ -418,10 +434,63 @@ test("offset rotation shifts the ranked list for another batch", () => {
 });
 
 test("engine batch records map candidates to outfits, roles, and available pieces", () => {
-  const db = createSeedDatabase(new Date(NOW));
+  const input = makeEngineInput({
+    wardrobeItems: [
+      makeItem({
+        id: "top-a",
+        name: "Oatmeal Henley",
+        category: "tops",
+        subcategory: "Henley",
+        color: "Oatmeal",
+      }),
+      makeItem({
+        id: "top-b",
+        name: "Rust Flannel",
+        category: "tops",
+        subcategory: "Shirt",
+        color: "Rust",
+      }),
+      makeItem({
+        id: "top-c",
+        name: "Navy Cardigan",
+        category: "tops",
+        subcategory: "Cardigan",
+        color: "Navy",
+      }),
+      makeItem({
+        id: "bottom-a",
+        name: "Straight Denim",
+        category: "bottoms",
+        subcategory: "Jeans",
+        color: "Indigo",
+      }),
+      makeItem({
+        id: "bottom-b",
+        name: "Olive Chinos",
+        category: "bottoms",
+        subcategory: "Chinos",
+        color: "Olive",
+      }),
+      makeItem({
+        id: "shoe-a",
+        name: "Suede Chukkas",
+        category: "footwear",
+        subcategory: "Chukkas",
+        color: "Tan",
+      }),
+      makeItem({
+        id: "shoe-b",
+        name: "Cognac Loafers",
+        category: "footwear",
+        subcategory: "Loafers",
+        color: "Cognac",
+      }),
+    ],
+  });
   const batchId = "batch-daily-test";
   const records = createEngineBatchRecords({
-    db,
+    input,
+    userId: "user-1",
     batchId,
     localDate: "2026-12-26",
     now: NOW,
@@ -431,8 +500,9 @@ test("engine batch records map candidates to outfits, roles, and available piece
   assert.equal(records.outfits.length, 5);
   assert.equal(records.batch.id, batchId);
   assert.equal(records.batch.source, "daily");
+  assert.equal(records.batch.userId, "user-1");
 
-  const itemById = new Map(db.wardrobeItems.map((item) => [item.id, item]));
+  const itemById = new Map(input.wardrobeItems.map((item) => [item.id, item]));
   const seenItemIds = new Set<string>();
   for (const outfit of records.outfits) {
     assert.equal(outfit.batchId, batchId);
@@ -458,7 +528,6 @@ test("engine batch records map candidates to outfits, roles, and available piece
 });
 
 test("engine batch records keep one-piece looks and note relaxed preferences", () => {
-  const seed = createSeedDatabase(new Date(NOW));
   const dress = makeItem({
     id: "dress",
     name: "Linen Wrap Dress",
@@ -475,10 +544,11 @@ test("engine batch records keep one-piece looks and note relaxed preferences", (
     subcategory: "Boots",
     styleTags: ["Minimalist"],
   });
-  const db = { ...seed, wardrobeItems: [dress, boots] };
+  const input = makeEngineInput({ wardrobeItems: [dress, boots] });
 
   const records = createEngineBatchRecords({
-    db,
+    input,
+    userId: "user-1",
     batchId: "batch-custom-test",
     localDate: "2026-12-26",
     now: NOW,

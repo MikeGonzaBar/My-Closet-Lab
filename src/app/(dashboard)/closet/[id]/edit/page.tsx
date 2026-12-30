@@ -4,15 +4,13 @@ import {
   ItemForm,
   ItemFormFallback,
 } from "@/components/closet/item-form";
-import { MOCK_ITEM_IDS } from "@/data/seed";
 
 export const metadata: Metadata = {
   title: "Edit Clothing Item",
 };
 
-export function generateStaticParams() {
-  return MOCK_ITEM_IDS.map((id) => ({ id }));
-}
+// Item ids are created at runtime, so there are no static params to prerender.
+export const instant = false;
 
 export default async function EditItemPage({
   params,

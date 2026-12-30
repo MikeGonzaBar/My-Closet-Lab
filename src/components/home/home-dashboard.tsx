@@ -20,7 +20,7 @@ import {
   mapClosetItem,
   type ClosetItemRow,
 } from "@/features/closet/live-mappers";
-import type { OutfitView } from "@/features/outfits/selectors";
+import type { OutfitView } from "@/features/outfits/types";
 import {
   weatherLayersHint,
   weatherSummary,
@@ -178,7 +178,7 @@ export function HomeDashboard() {
 
   const topPick = dailyOutfits?.[0] ?? null;
   const outfitCount = dailyOutfits?.length ?? 0;
-  const snapshot = getWardrobeSnapshot({ wardrobeItems }, now);
+  const snapshot = getWardrobeSnapshot(wardrobeItems, now);
   const firstName = profile?.displayName?.split(" ")[0] ?? "Friend";
   const unitPreference = profile?.unitPreference ?? "in";
   const weatherLocation = profile?.location || weather?.resolvedLocation || "";
