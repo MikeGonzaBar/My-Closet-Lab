@@ -1,5 +1,6 @@
 import { ROLE_LABELS } from "@/lib/catalog";
 import { isToday } from "@/lib/dates";
+import { resolveOutfitWeatherSummary } from "@/features/weather/format";
 import { mapClosetItem, type ClosetItemRow } from "@/features/closet/live-mappers";
 import type {
   FeedbackType,
@@ -92,7 +93,10 @@ export function unwrapEmbeddedRow(value: unknown): Record<string, unknown> | nul
   return asRecord(value);
 }
 
-export function mapOutfitRow(row: OutfitRow): Outfit {
+export function mapOutfitRow(
+  row: OutfitRow,
+  fallbackWeatherContext: string | null = null
+): Outfit {
   return {
     id: row.id,
     userId: row.user_id,
@@ -101,7 +105,11 @@ export function mapOutfitRow(row: OutfitRow): Outfit {
     score: asNumber(row.score),
     reason: row.reason,
     occasion: row.occasion,
-    weatherSummary: row.weather_summary,
+    weatherSummary: resolveOutfitWeatherSummary(
+      row.weather_summary,
+      fallbackWeatherContext,
+      row.source
+    ),
     source: row.source as OutfitSource,
     isSaved: asBoolean(row.is_saved),
     wornAt: row.worn_at,
@@ -180,8 +188,11 @@ export type OutfitWithPieces = {
 };
 
 /** Maps an outfits row with embedded outfit_items > wardrobe_items. */
-export function mapOutfitWithPieces(row: OutfitRow): OutfitWithPieces | null {
-  const outfit = mapOutfitRow(row);
+export function mapOutfitWithPieces(
+  row: OutfitRow,
+  fallbackWeatherContext: string | null = null
+): OutfitWithPieces | null {
+  const outfit = mapOutfitRow(row, fallbackWeatherContext);
   const items = asArray(row.outfit_items);
   const pieces = items
     .map((itemRow: unknown) => {
@@ -219,9 +230,10 @@ export function latestReactionFromFeedback(
 export function buildLiveOutfitView(
   row: OutfitRow,
   feedback: readonly OutfitFeedback[],
-  now: Date = new Date()
+  now: Date = new Date(),
+  fallbackWeatherContext: string | null = null
 ): OutfitView | null {
-  const mapped = mapOutfitWithPieces(row);
+  const mapped = mapOutfitWithPieces(row, fallbackWeatherContext);
   if (!mapped) return null;
   return {
     outfit: mapped.outfit,
@@ -241,10 +253,11 @@ export function buildLiveOutfitView(
  */
 export function buildLiveOutfitViewFromRow(
   row: OutfitRow,
-  now: Date = new Date()
+  now: Date = new Date(),
+  fallbackWeatherContext: string | null = null
 ): OutfitView | null {
   const feedback = mapFeedbackRows(row.outfit_feedback);
-  return buildLiveOutfitView(row, feedback, now);
+  return buildLiveOutfitView(row, feedback, now, fallbackWeatherContext);
 }
 
 export interface LiveBatchPayload {
@@ -259,12 +272,18 @@ export function mapLiveBatchPayload(
   now: Date = new Date()
 ): LiveBatchPayload {
   const batch = mapBatchRow(batchRow);
+  const fallbackWeatherContext = batch.constraints?.weatherContext ?? null;
   const feedback = feedbackRows.map(mapFeedbackRow);
   const outfits = asArray(batchRow.outfits)
     .map((entry) => {
       const row = asRecord(entry);
       if (!row) return null;
-      return buildLiveOutfitView(row as unknown as OutfitRow, feedback, now);
+      return buildLiveOutfitView(
+        row as unknown as OutfitRow,
+        feedback,
+        now,
+        fallbackWeatherContext
+      );
     })
     .filter((view): view is OutfitView => view !== null)
     .sort((a, b) => a.outfit.createdAt.localeCompare(b.outfit.createdAt));

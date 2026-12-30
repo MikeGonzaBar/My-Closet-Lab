@@ -1,5 +1,8 @@
-import type { Unit } from "@/types/domain";
+import type { OutfitSource, Unit } from "@/types/domain";
 import type { WeatherSnapshot } from "./types";
+
+export const DEFAULT_DAILY_WEATHER_SUMMARY = "All-season Edit";
+export const DEFAULT_CUSTOM_WEATHER_SUMMARY = "Wardrobe Edit";
 
 /** Converts Fahrenheit to Celsius, rounded to one decimal place. */
 export function celsiusFromFahrenheit(fahrenheit: number): number {
@@ -72,6 +75,26 @@ export function weatherLayersHint(weather: WeatherSnapshot): string {
   if (temperature < 68) return "light layers for a mild day";
   if (temperature < 80) return "breathable pieces for a warm day";
   return "airy pieces for a hot day";
+}
+
+/**
+ * Resolves the weather badge text for an outfit: its stored summary when
+ * present, else the owning batch's weather context, else the source default
+ * (used for legacy rows written before weather summaries were populated).
+ */
+export function resolveOutfitWeatherSummary(
+  storedSummary: string | null | undefined,
+  weatherContext: string | null | undefined,
+  source: OutfitSource | string
+): string {
+  const stored = typeof storedSummary === "string" ? storedSummary.trim() : "";
+  if (stored) return stored;
+  const context =
+    typeof weatherContext === "string" ? weatherContext.trim() : "";
+  if (context) return context;
+  return source === "daily"
+    ? DEFAULT_DAILY_WEATHER_SUMMARY
+    : DEFAULT_CUSTOM_WEATHER_SUMMARY;
 }
 
 /**

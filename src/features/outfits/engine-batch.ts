@@ -1,3 +1,7 @@
+import {
+  DEFAULT_CUSTOM_WEATHER_SUMMARY,
+  DEFAULT_DAILY_WEATHER_SUMMARY,
+} from "@/features/weather/format";
 import { CATEGORY_TO_ROLE } from "@/lib/catalog";
 import { generateCandidates } from "@/lib/recommendations/engine";
 import type { CandidateOutfit, EngineState } from "@/lib/recommendations/types";
@@ -213,8 +217,8 @@ export function createEngineBatchRecords({
   const weatherSummary = constraints?.weatherContext?.trim()
     ? constraints.weatherContext.trim()
     : source === "daily"
-      ? "All-season Edit"
-      : "Wardrobe Edit";
+      ? DEFAULT_DAILY_WEATHER_SUMMARY
+      : DEFAULT_CUSTOM_WEATHER_SUMMARY;
 
   const outfits: Outfit[] = [];
   const outfitItems: OutfitItem[] = [];

@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   celsiusFromFahrenheit,
   formatWeatherTemperature,
+  resolveOutfitWeatherSummary,
   weatherCodeToCondition,
   weatherLayersHint,
   weatherRecommendationContext,
@@ -89,6 +90,33 @@ test("layers hint reacts to precipitation and apparent temperature bands", () =>
   assert.equal(
     weatherLayersHint(snapshot({ condition: "Clear", apparentF: 85 })),
     "airy pieces for a hot day"
+  );
+});
+
+test("outfit weather summary falls back from stored copy to batch context to source default", () => {
+  assert.equal(
+    resolveOutfitWeatherSummary(
+      "Cool 58°F Partly Cloudy",
+      "Ignored batch context",
+      "daily"
+    ),
+    "Cool 58°F Partly Cloudy",
+    "stored summary wins"
+  );
+  assert.equal(
+    resolveOutfitWeatherSummary("", "Cool evening (54°F)", "custom"),
+    "Cool evening (54°F)",
+    "blank stored summary falls back to batch context"
+  );
+  assert.equal(
+    resolveOutfitWeatherSummary("   ", undefined, "daily"),
+    "All-season Edit",
+    "daily default when both are missing"
+  );
+  assert.equal(
+    resolveOutfitWeatherSummary(null, "  ", "custom"),
+    "Wardrobe Edit",
+    "custom default when both are missing"
   );
 });
 

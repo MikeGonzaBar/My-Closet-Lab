@@ -109,8 +109,10 @@ export async function GET(request: Request) {
     if (lineupError) return json({ error: lineupError.message }, 500);
 
     const rows = (lineupData ?? []) as Record<string, unknown>[];
-    const outfits = await mapLiveOutfitRows(supabase, rows);
     const batch: RecommendationBatch = mapBatchRow(batchData as BatchRow);
+    const outfits = await mapLiveOutfitRows(supabase, rows, new Date(), [
+      batch,
+    ]);
     return json({ batch, outfits }, 200);
   }
 
@@ -161,11 +163,11 @@ export async function GET(request: Request) {
     if (error) return json({ error: error.message }, 500);
 
     const rows = (data ?? []) as Record<string, unknown>[];
-    const outfits = await mapLiveOutfitRows(supabase, rows);
-    return json(
-      { batch: mapBatchRow(batchData as BatchRow), outfits },
-      200
-    );
+    const batch = mapBatchRow(batchData as BatchRow);
+    const outfits = await mapLiveOutfitRows(supabase, rows, new Date(), [
+      batch,
+    ]);
+    return json({ batch, outfits }, 200);
   }
 
   // History/list mode: saved, worn, history (saved or worn), or a plain

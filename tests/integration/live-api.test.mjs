@@ -2664,6 +2664,61 @@ test("Phase 6B live outfits, history, feedback, and piece swap API", async (t) =
           equal(view.outfit.occasion, "Dinner / Evening");
           equal(view.outfit.weatherSummary, "Cool evening (54°F)");
         }
+
+        // Legacy rows may have a blank stored weather summary; live mapping
+        // must fall back to the batch's constraints.weatherContext.
+        const blankSummary = await admin
+          .from("outfits")
+          .update({ weather_summary: "" })
+          .eq("batch_id", custom.data.batchId);
+        equal(blankSummary.error, null, "blank legacy weather summaries");
+        const fallbackBatch = await api(
+          `/api/outfits?batchId=${custom.data.batchId}`,
+          { cookie: userC.cookie }
+        );
+        expectStatus(fallbackBatch, 200, "GET batch with blank summaries");
+        ok(
+          fallbackBatch.data.outfits.length >= 1,
+          "fallback batch still returns outfits"
+        );
+        for (const view of fallbackBatch.data.outfits) {
+          equal(
+            view.outfit.weatherSummary,
+            "Cool evening (54°F)",
+            "blank summary falls back to batch weather context"
+          );
+        }
+        const fallbackSingle = await api(
+          `/api/outfits?outfitId=${customBatch.data.outfits[0].outfit.id}`,
+          { cookie: userC.cookie }
+        );
+        expectStatus(fallbackSingle, 200, "GET outfit with blank summary");
+        for (const view of fallbackSingle.data.outfits) {
+          equal(
+            view.outfit.weatherSummary,
+            "Cool evening (54°F)",
+            "outfit lookup falls back to batch weather context"
+          );
+        }
+        const fallbackList = await api("/api/outfits?limit=50", {
+          cookie: userC.cookie,
+        });
+        expectStatus(fallbackList, 200, "GET list with blank summaries");
+        const listedCustom = fallbackList.data.outfits.filter(
+          (view) => view.outfit.source === "custom"
+        );
+        ok(
+          listedCustom.length >= 1,
+          "list response includes the blank-summary custom outfits"
+        );
+        for (const view of listedCustom) {
+          equal(
+            view.outfit.weatherSummary,
+            "Cool evening (54°F)",
+            "list response resolves batch weather context"
+          );
+        }
+
         const requests = await admin
           .from("occasion_requests")
           .select("*")

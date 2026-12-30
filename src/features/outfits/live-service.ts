@@ -28,6 +28,7 @@ import type {
   OutfitConstraints,
   OutfitFeedback,
   OutfitSource,
+  RecommendationBatch,
   StylePreferences,
   WardrobeItem,
 } from "@/types/domain";
@@ -370,7 +371,8 @@ export async function createAndPersistBatch(
 export async function mapLiveOutfitRows(
   supabase: Db,
   outfitRows: Record<string, unknown>[],
-  now: Date = new Date()
+  now: Date = new Date(),
+  batches: readonly RecommendationBatch[] = []
 ): Promise<OutfitView[]> {
   if (outfitRows.length === 0) return [];
   const embeddedRows = collectEmbeddedWardrobeRows(outfitRows);
@@ -385,8 +387,58 @@ export async function mapLiveOutfitRows(
     }
   }
   applySignedUrlsToOutfitRows(outfitRows, signedById);
+
+  // Resolve fallback weather context for legacy outfits with a blank stored
+  // summary. Callers with a known batch pass it in; list/history calls look
+  // up only the batches that actually need a fallback.
+  const contextByBatchId = new Map<string, string | null>();
+  for (const batch of batches) {
+    const context = batch.constraints?.weatherContext;
+    contextByBatchId.set(
+      batch.id,
+      typeof context === "string" && context.trim() ? context.trim() : null
+    );
+  }
+  const missingBatchIds = new Set<string>();
+  for (const row of outfitRows) {
+    const summary =
+      typeof row.weather_summary === "string" ? row.weather_summary.trim() : "";
+    const batchId = typeof row.batch_id === "string" ? row.batch_id : "";
+    if (!summary && batchId && !contextByBatchId.has(batchId)) {
+      missingBatchIds.add(batchId);
+    }
+  }
+  if (missingBatchIds.size > 0) {
+    const { data, error } = await supabase
+      .from("recommendation_batches")
+      .select("id, constraints")
+      .in("id", [...missingBatchIds]);
+    if (!error && Array.isArray(data)) {
+      for (const entry of data as Record<string, unknown>[]) {
+        if (typeof entry.id !== "string") continue;
+        const constraints = entry.constraints as
+          | OutfitConstraints
+          | null
+          | undefined;
+        const context = constraints?.weatherContext;
+        contextByBatchId.set(
+          entry.id,
+          typeof context === "string" && context.trim()
+            ? context.trim()
+            : null
+        );
+      }
+    }
+  }
+
   return outfitRows.flatMap((row) => {
-    const view = buildLiveOutfitViewFromRow(row as unknown as OutfitRow, now);
+    const batchId = typeof row.batch_id === "string" ? row.batch_id : "";
+    const fallbackWeatherContext = contextByBatchId.get(batchId) ?? null;
+    const view = buildLiveOutfitViewFromRow(
+      row as unknown as OutfitRow,
+      now,
+      fallbackWeatherContext
+    );
     return view ? [view] : [];
   });
 }
