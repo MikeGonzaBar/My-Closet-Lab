@@ -75,6 +75,81 @@ Open `http://localhost:3000`. New signups receive profile/preferences rows throu
 
 3. Run `pnpm dev`. Local and hosted switching is only an `.env.local` change plus a restart; no source edits are needed. `supabase db reset` is local-only and destroys local data; never use it against the hosted project.
 
+## Production deployment
+
+Deployment and any hosted migration action require explicit owner approval. The production target is a Node host such as Vercel; use Node 22.18+ for the test CLI (the app itself supports Node 20.9+).
+
+### Environment matrix
+
+Set these in the hosting provider's environment settings. Never paste secret values into logs, issues, commits, or client-visible variables.
+
+| Variable | Visibility | Production value |
+| :--- | :--- | :--- |
+| `NEXT_PUBLIC_APP_URL` | Public | Production origin, e.g. `https://your-app.example.com` |
+| `NEXT_PUBLIC_SUPABASE_URL` | Public | Hosted project URL (`https://hraqzydeelrwnibqgkyp.supabase.co`) |
+| `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Public | Hosted publishable key |
+| `NEXT_PUBLIC_APP_NAME` | Public | Optional display name (`My Closet Lab`) |
+| `APP_ENV` | Server | `production` |
+| `SUPABASE_SECRET_KEY` | **Server-only** | Hosted secret/service-role key (account deletion admin client) |
+| `AI_PROVIDER` | Server-only | `mock`, `openai`, or `google` (missing/unknown falls back to deterministic mock) |
+| `AI_API_KEY` / `OPENAI_API_KEY` | **Server-only** | Required only when `AI_PROVIDER=openai` |
+| `GOOGLE_AI_STUDIO_KEY` / `GEMINI_API_KEY` | **Server-only** | Required only when `AI_PROVIDER=google` |
+| `AI_MODEL`, `AI_TIMEOUT_MS`, `AI_MAX_RETRIES`, `AI_RETRY_BASE_DELAY_MS` | Server-only | Optional provider model/timeout/retry tuning |
+
+No weather API key is required: weather uses keyless Open-Meteo with graceful fallback. `WEATHER_API_KEY` is unused.
+
+### Hosted Supabase checklist
+
+1. Apply pending migrations to hosted project `hraqzydeelrwnibqgkyp` (only with approval):
+
+   ```bash
+   pnpm exec supabase db push --remote hraqzydeelrwnibqgkyp --yes
+   pnpm exec supabase migration list --remote hraqzydeelrwnibqgkyp --yes
+   ```
+
+   Local migration files and the remote history must match.
+
+2. Confirm the private `closet-images` Storage bucket and its owner-scoped policies exist, and that RLS is enabled on every table (`supabase/migrations/` owns all schema, policies, and grants).
+3. In Supabase Auth URL configuration, set the Site URL to the production origin and add `https://<production-origin>/auth/callback` (plus localhost URLs only for development) as allowed redirect URLs.
+4. Keep `SUPABASE_SECRET_KEY` and all AI provider keys server-only; never give them a `NEXT_PUBLIC_` prefix.
+
+### Pre-deploy gate
+
+Run from the repository root before deploying:
+
+```bash
+pnpm lint
+pnpm exec tsc --noEmit
+pnpm test:unit
+pnpm build
+```
+
+Then build, start the production server on port 3100, and run the live suites with `TEST_BASE_URL=http://localhost:3100`:
+
+```bash
+pnpm test
+pnpm test:e2e
+```
+
+Also confirm the client bundle contains no server-only variable names or secret values. For example, this should return no output:
+
+```powershell
+Get-ChildItem .next\static -Recurse -File | Select-String -Pattern 'SUPABASE_SECRET_KEY|AI_API_KEY|GOOGLE_AI_STUDIO_KEY|OPENAI_API_KEY|service_role'
+```
+
+### Post-deploy smoke
+
+After the owner approves and deploys, verify against the production URL with a temporary account and remove it afterward:
+
+- Register/login works and `/auth/callback` redirects correctly.
+- Profile saves location `Austin`; Home shows the live weather line and layers copy.
+- Discover saves a link, survives reload, appears in export, and removes cleanly.
+- Outfits loads the daily batch and shows the batch weather header; AI analysis uses the configured provider or falls back gracefully with manual entry still available.
+- Account export downloads JSON with only that user's rows; account deletion requires `DELETE`, removes Storage objects, rows, and the Auth user.
+- Browser console has no unexpected errors and the deployed client bundle exposes no secrets.
+
+Record the deployed URL, commit, and smoke results in `PLAN.md`. Leave a clean git tree with no secrets committed.
+
 ## Scripts
 
 | Command | Purpose |
