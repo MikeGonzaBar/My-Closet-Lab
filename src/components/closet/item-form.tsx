@@ -1,34 +1,49 @@
 "use client";
 
 import {
+  useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ChangeEvent,
   type FormEvent,
 } from "react";
-import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   AlertCircle,
   ArrowLeft,
-  Camera,
-  CheckCircle2,
-  ChevronDown,
-  Loader2,
-  RefreshCw,
   Save,
   Shirt,
-  Sparkles,
-  Tag,
-  Trash2,
 } from "lucide-react";
 import { Button, buttonVariants } from "@/components/ui/button";
-import { Chip } from "@/components/ui/chip";
-import { Input } from "@/components/ui/input";
-import { Select } from "@/components/ui/select";
-import { Textarea } from "@/components/ui/textarea";
+import {
+  EssentialDetailsSection,
+  GarmentMeasurementsSection,
+  StylingAvailabilitySection,
+} from "@/components/closet/item-form-sections";
+import {
+  ERROR_ORDER,
+  FIT_OPTIONS,
+  MEASUREMENT_FIELDS,
+  buildInitialDraft,
+  buildInitialMeasurement,
+  parseMeasurement,
+  photoMetaFromExisting,
+  storedImageRefFromExisting,
+  type AiState,
+  type AiStatus,
+  type ErrorKey,
+  type FormErrors,
+  type ItemDraft,
+  type MeasurementDraft,
+  type MeasurementField,
+  type PhotoMeta,
+  type SaveItemPayload,
+  type StoredImageRef,
+} from "@/components/closet/item-form-types";
+import { ItemPhotoPanel } from "@/components/closet/item-photo-panel";
 import {
   SAMPLE_PHOTO_SUGGESTION,
   type ItemSuggestion,
@@ -40,266 +55,29 @@ import {
   type ClosetItemRow,
 } from "@/features/closet/live-mappers";
 import { useAuthProfile } from "@/features/profile/use-auth-profile";
-import {
-  CATEGORY_LABELS,
-  CATEGORY_ORDER,
-  FORMALITY_LABELS,
-  SEASON_LABELS,
-  STATUS_META,
-} from "@/lib/catalog";
 import { extractApiError } from "@/lib/api-error";
 import { createUuid } from "@/lib/id";
 import {
+  GARMENT_ANALYSIS_MAX_DIMENSION,
+  TAG_ANALYSIS_MAX_DIMENSION,
   fileToAnalysisDataUrl,
   normalizeClosetImageFile,
-  readClosetImageDimensions,
+  prepareClosetImageForClient,
   removeStagedClosetUploads,
   uploadClosetImage,
   validateClosetImageFile,
-  type PhotoDimensions,
   type UploadedClosetImage,
 } from "@/lib/image-upload";
-import { isOwnedClosetStoragePath } from "@/lib/storage/closet-paths";
 import { convertLength } from "@/lib/units";
-import { cn, shouldBypassImageOptimization } from "@/lib/utils";
 import {
-  FORMALITIES,
   ITEM_CATEGORIES,
-  ITEM_STATUSES,
-  SEASONS,
-  UNITS,
-  type Formality,
   type GarmentMeasurement,
   type ItemCategory,
   type ItemImage,
-  type ItemStatus,
   type Season,
   type Unit,
   type WardrobeItem,
 } from "@/types/domain";
-
-const MEASUREMENT_FIELDS = [
-  { key: "chest", label: "Chest" },
-  { key: "waist", label: "Waist" },
-  { key: "length", label: "Length" },
-  { key: "inseam", label: "Inseam" },
-  { key: "sleeve", label: "Sleeve" },
-  { key: "shoulder", label: "Shoulder" },
-] as const;
-
-type MeasurementField = (typeof MEASUREMENT_FIELDS)[number]["key"];
-
-type ErrorKey =
-  | "photo"
-  | "tagPhoto"
-  | "name"
-  | "subcategory"
-  | "color"
-  | "brand"
-  | "size"
-  | "seasons"
-  | "measurements";
-
-type FormErrors = Partial<Record<ErrorKey, string>>;
-
-type AiStatus = "idle" | "scanning" | "applied" | "refreshed";
-
-interface AiState {
-  status: AiStatus;
-  confidence: number | null;
-}
-
-interface ItemDraft {
-  name: string;
-  category: ItemCategory;
-  subcategory: string;
-  color: string;
-  brand: string;
-  size: string;
-  fabric: string;
-  fit: string;
-  seasons: Season[];
-  styleTags: string;
-  formality: Formality;
-  status: ItemStatus;
-}
-
-interface MeasurementDraft {
-  unit: Unit;
-  chest: string;
-  waist: string;
-  length: string;
-  inseam: string;
-  sleeve: string;
-  shoulder: string;
-  notes: string;
-}
-
-type PhotoMeta = PhotoDimensions;
-
-interface StoredImageRef {
-  userId: string;
-  storagePath: string | null;
-  thumbnailPath: string | null;
-  thumbnailWidth: number | null;
-  thumbnailHeight: number | null;
-}
-
-const SUBCATEGORY_SUGGESTIONS = [
-  "Henley",
-  "Cardigan",
-  "Flannel shirt",
-  "Sweater",
-  "Denim jacket",
-  "Shirt jacket",
-  "Coat",
-  "Chinos",
-  "Jeans",
-  "Trousers",
-  "Chukka boots",
-  "Loafers",
-  "Dress",
-  "Jumpsuit",
-  "Belt",
-  "Scarf",
-  "Tank",
-  "Long-sleeve crew",
-];
-
-const FIT_OPTIONS = [
-  "Slim",
-  "Regular",
-  "Relaxed",
-  "Oversized",
-  "Standard",
-  "Slim-Straight",
-];
-
-const ERROR_ORDER: ErrorKey[] = [
-  "photo",
-  "tagPhoto",
-  "name",
-  "subcategory",
-  "color",
-  "brand",
-  "size",
-  "seasons",
-  "measurements",
-];
-
-function numberToInput(value: number | null | undefined): string {
-  return value == null ? "" : String(value);
-}
-
-function parseMeasurement(value: string): number | null {
-  const trimmed = value.trim();
-  if (!trimmed) return null;
-  return Number(trimmed);
-}
-
-function storedImageRefFromExisting(
-  image: ItemImage | null
-): StoredImageRef | null {
-  if (!image) return null;
-  return {
-    userId: image.userId,
-    storagePath: isOwnedClosetStoragePath(image.userId, image.storagePath)
-      ? image.storagePath
-      : null,
-    thumbnailPath: isOwnedClosetStoragePath(image.userId, image.thumbnailPath)
-      ? image.thumbnailPath
-      : null,
-    thumbnailWidth: image.thumbnailWidth,
-    thumbnailHeight: image.thumbnailHeight,
-  };
-}
-
-function photoMetaFromExisting(image: ItemImage | null): PhotoMeta | null {
-  if (!image || image.width === null || image.height === null) return null;
-  return { width: image.width, height: image.height };
-}
-
-interface SaveItemPayload {
-  id?: string;
-  name: string;
-  category: ItemCategory;
-  subcategory: string;
-  color: string;
-  brand: string;
-  size: string;
-  fit: string;
-  fabric: string;
-  seasons: Season[];
-  styleTags: string[];
-  formality: Formality;
-  status: ItemStatus;
-  imageUrl: string;
-  imageAlt: string;
-  favorite: boolean;
-  primaryImage: {
-    storagePath?: string;
-    thumbnailPath?: string;
-    url: string;
-    alt: string;
-    width: number | null;
-    height: number | null;
-    thumbnailWidth?: number | null;
-    thumbnailHeight?: number | null;
-  };
-  tagImage: {
-    storagePath?: string;
-    thumbnailPath?: string;
-    url: string;
-    alt: string;
-    width: number | null;
-    height: number | null;
-    thumbnailWidth?: number | null;
-    thumbnailHeight?: number | null;
-  } | null;
-  garmentMeasurement: {
-    unit: Unit;
-    chest: number | null;
-    waist: number | null;
-    length: number | null;
-    inseam: number | null;
-    sleeve: number | null;
-    shoulder: number | null;
-    notes: string | null;
-  } | null;
-}
-
-function buildInitialDraft(item: WardrobeItem | null): ItemDraft {
-  return {
-    name: item?.name ?? "",
-    category: item?.category ?? "outerwear",
-    subcategory: item?.subcategory ?? "",
-    color: item?.color ?? "",
-    brand: item?.brand ?? "",
-    size: item?.size ?? "",
-    fabric: item?.fabric ?? "",
-    fit: item?.fit ?? "Regular",
-    seasons: item ? [...item.seasons] : [],
-    styleTags: item ? item.styleTags.join(", ") : "",
-    formality: item?.formality ?? "casual",
-    status: item?.status ?? "available",
-  };
-}
-
-function buildInitialMeasurement(
-  measurement: GarmentMeasurement | null,
-  unitPreference: Unit
-): MeasurementDraft {
-  return {
-    unit: measurement?.unit ?? unitPreference,
-    chest: numberToInput(measurement?.chest),
-    waist: numberToInput(measurement?.waist),
-    length: numberToInput(measurement?.length),
-    inseam: numberToInput(measurement?.inseam),
-    sleeve: numberToInput(measurement?.sleeve),
-    shoulder: numberToInput(measurement?.shoulder),
-    notes: measurement?.notes ?? "",
-  };
-}
 
 export function ItemFormFallback() {
   return (
@@ -320,15 +98,6 @@ export function ItemFormFallback() {
         </div>
       </div>
     </div>
-  );
-}
-
-function FieldError({ id, message }: { id: string; message?: string }) {
-  if (!message) return null;
-  return (
-    <p id={id} role="alert" className="text-label-sm text-error">
-      {message}
-    </p>
   );
 }
 
@@ -431,14 +200,22 @@ function ItemFormEditor({
     };
   }, []);
 
-  function clearError(key: ErrorKey) {
+  const clearError = useCallback((key: ErrorKey) => {
     setErrors((previous) => {
       if (!(key in previous)) return previous;
       const next = { ...previous };
       delete next[key];
       return next;
     });
-  }
+  }, []);
+
+  const updateDraft = useCallback(
+    (patch: Partial<ItemDraft>, clearErrorKey?: ErrorKey) => {
+      setDraft((previous) => ({ ...previous, ...patch }));
+      if (clearErrorKey) clearError(clearErrorKey);
+    },
+    [clearError]
+  );
 
   function revokePreviewObjectUrl() {
     if (objectUrlRef.current) {
@@ -555,7 +332,10 @@ function ItemFormEditor({
     setIsProcessingPhoto(true);
 
     try {
-      const dimensions = await readClosetImageDimensions(normalizedFile);
+      const { dimensions } = await prepareClosetImageForClient(
+        normalizedFile,
+        GARMENT_ANALYSIS_MAX_DIMENSION
+      );
       if (jobId !== photoJobRef.current) return;
       if (previousObjectUrl && previousObjectUrl !== previewUrl) {
         URL.revokeObjectURL(previousObjectUrl);
@@ -624,12 +404,18 @@ function ItemFormEditor({
     setIsProcessingTagPhoto(true);
 
     try {
-      const dimensions = await readClosetImageDimensions(normalizedFile);
+      const { dimensions } = await prepareClosetImageForClient(
+        normalizedFile,
+        TAG_ANALYSIS_MAX_DIMENSION
+      );
       if (jobId !== tagPhotoJobRef.current) return;
       if (previousObjectUrl && previousObjectUrl !== previewUrl) {
         URL.revokeObjectURL(previousObjectUrl);
       }
       if (dimensions) setTagPhotoMeta(dimensions);
+      if (photoUrl) {
+        void analyzeWithAI(photoUrl, undefined, previewUrl, normalizedFile);
+      }
     } catch (error) {
       if (jobId !== tagPhotoJobRef.current) return;
       URL.revokeObjectURL(previewUrl);
@@ -703,10 +489,13 @@ function ItemFormEditor({
 
       const [garmentImageData, tagImageData] = await Promise.all([
         activeGarmentFile
-          ? fileToAnalysisDataUrl(activeGarmentFile)
+          ? fileToAnalysisDataUrl(
+              activeGarmentFile,
+              GARMENT_ANALYSIS_MAX_DIMENSION
+            )
           : Promise.resolve(undefined),
         activeTagFile
-          ? fileToAnalysisDataUrl(activeTagFile)
+          ? fileToAnalysisDataUrl(activeTagFile, TAG_ANALYSIS_MAX_DIMENSION)
           : Promise.resolve(undefined),
       ]);
       if (jobId !== analyzeJobRef.current) return;
@@ -788,42 +577,48 @@ function ItemFormEditor({
     }
   }
 
-  function toggleSeason(season: Season) {
-    setDraft((previous) => ({
-      ...previous,
-      seasons: previous.seasons.includes(season)
-        ? previous.seasons.filter((candidate) => candidate !== season)
-        : [...previous.seasons, season],
-    }));
-    clearError("seasons");
-  }
+  const toggleSeason = useCallback(
+    (season: Season) => {
+      setDraft((previous) => ({
+        ...previous,
+        seasons: previous.seasons.includes(season)
+          ? previous.seasons.filter((candidate) => candidate !== season)
+          : [...previous.seasons, season],
+      }));
+      clearError("seasons");
+    },
+    [clearError]
+  );
 
-  function updateMeasurement(
-    key: MeasurementField | "notes",
-    value: string
-  ) {
-    setMeasurementDraft((previous) => ({ ...previous, [key]: value }));
-    clearError("measurements");
-  }
+  const updateMeasurement = useCallback(
+    (key: MeasurementField | "notes", value: string) => {
+      setMeasurementDraft((previous) => ({ ...previous, [key]: value }));
+      clearError("measurements");
+    },
+    [clearError]
+  );
 
-  function changeMeasurementUnit(nextUnit: Unit) {
-    if (nextUnit === measurementDraft.unit) return;
-    setMeasurementDraft((previous) => {
-      const next: MeasurementDraft = { ...previous, unit: nextUnit };
-      for (const field of MEASUREMENT_FIELDS) {
-        const raw = previous[field.key].trim();
-        if (!raw) continue;
-        const numeric = Number(raw);
-        if (Number.isFinite(numeric) && numeric > 0) {
-          next[field.key] = String(
-            convertLength(numeric, previous.unit, nextUnit)
-          );
+  const changeMeasurementUnit = useCallback(
+    (nextUnit: Unit) => {
+      if (nextUnit === measurementDraft.unit) return;
+      setMeasurementDraft((previous) => {
+        const next: MeasurementDraft = { ...previous, unit: nextUnit };
+        for (const field of MEASUREMENT_FIELDS) {
+          const raw = previous[field.key].trim();
+          if (!raw) continue;
+          const numeric = Number(raw);
+          if (Number.isFinite(numeric) && numeric > 0) {
+            next[field.key] = String(
+              convertLength(numeric, previous.unit, nextUnit)
+            );
+          }
         }
-      }
-      return next;
-    });
-    clearError("measurements");
-  }
+        return next;
+      });
+      clearError("measurements");
+    },
+    [measurementDraft.unit, clearError]
+  );
 
   function focusFirstError(nextErrors: FormErrors) {
     const firstKey = ERROR_ORDER.find((key) => nextErrors[key]);
@@ -950,24 +745,32 @@ function ItemFormEditor({
     let uploadedTag: UploadedClosetImage | null = null;
 
     try {
-      if (photoFile) {
-        uploadedPrimary = await uploadClosetImage(
-          photoFile,
-          targetItemId,
-          "primary"
-        );
+      const [primaryResult, tagResult] = await Promise.allSettled([
+        photoFile
+          ? uploadClosetImage(photoFile, targetItemId, "primary")
+          : Promise.resolve(null),
+        tagPhotoFile
+          ? uploadClosetImage(tagPhotoFile, targetItemId, "tag")
+          : Promise.resolve(null),
+      ]);
+
+      if (primaryResult.status === "fulfilled" && primaryResult.value) {
+        uploadedPrimary = primaryResult.value;
         stagedPaths.push(
           uploadedPrimary.storagePath,
           uploadedPrimary.thumbnailPath
         );
       }
-      if (tagPhotoFile) {
-        uploadedTag = await uploadClosetImage(
-          tagPhotoFile,
-          targetItemId,
-          "tag"
-        );
+      if (tagResult.status === "fulfilled" && tagResult.value) {
+        uploadedTag = tagResult.value;
         stagedPaths.push(uploadedTag.storagePath, uploadedTag.thumbnailPath);
+      }
+
+      if (primaryResult.status === "rejected") {
+        throw primaryResult.reason;
+      }
+      if (tagResult.status === "rejected") {
+        throw tagResult.reason;
       }
     } catch (error) {
       await removeStagedClosetUploads(stagedPaths);
@@ -1138,10 +941,24 @@ function ItemFormEditor({
     }
   }
 
-  const fitOptions =
-    item && !FIT_OPTIONS.includes(item.fit)
-      ? [...FIT_OPTIONS, item.fit]
-      : FIT_OPTIONS;
+  const fitOptions = useMemo(
+    () =>
+      item && !FIT_OPTIONS.includes(item.fit)
+        ? [...FIT_OPTIONS, item.fit]
+        : FIT_OPTIONS,
+    [item]
+  );
+
+  const essentialErrors = useMemo(
+    () => ({
+      name: errors.name,
+      subcategory: errors.subcategory,
+      color: errors.color,
+      brand: errors.brand,
+      size: errors.size,
+    }),
+    [errors.name, errors.subcategory, errors.color, errors.brand, errors.size]
+  );
 
   let aiTitle = "AI prefill ready";
   let aiDescription =
@@ -1237,310 +1054,31 @@ function ItemFormEditor({
       ) : null}
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:gap-8">
-        {/* Left column: photo & AI status */}
-        <section
-          aria-label="Garment photography"
-          className="flex flex-col gap-4 lg:col-span-5"
-        >
-          <div className="overflow-hidden rounded-[12px] border border-outline-variant bg-surface-container-lowest shadow-[var(--shadow-ambient)]">
-            {photoUrl ? (
-              <div className="relative aspect-[4/3] w-full bg-surface-container-low lg:aspect-[3/4]">
-                <Image
-                  src={photoUrl}
-                  alt="Garment photo preview"
-                  fill
-                  unoptimized={shouldBypassImageOptimization(photoUrl)}
-                  sizes="(min-width: 1024px) 420px, (min-width: 640px) 70vw, 100vw"
-                  className="object-cover"
-                />
-                <span className="absolute left-3 top-3 rounded-full border border-outline-variant bg-surface-container-lowest/95 px-2.5 py-1 text-label-sm text-on-surface">
-                  Primary photo
-                </span>
-                {isProcessingPhoto ? (
-                  <div className="absolute inset-x-0 bottom-0 flex items-center gap-2 bg-surface-container-lowest/95 px-3 py-2 text-label-sm text-on-surface-variant">
-                    <Loader2
-                      className="h-3.5 w-3.5 animate-spin"
-                      aria-hidden="true"
-                    />
-                    Checking photo...
-                  </div>
-                ) : null}
-              </div>
-            ) : (
-              <div className="flex aspect-[4/3] w-full flex-col items-center justify-center gap-3 bg-surface-container-low p-6 text-center lg:aspect-[3/4]">
-                <span className="flex h-14 w-14 items-center justify-center rounded-full bg-surface-container text-primary">
-                  <Camera className="h-6 w-6" aria-hidden="true" />
-                </span>
-                <div className="flex max-w-xs flex-col gap-1">
-                  <p className="text-title-md text-on-surface">No photo yet</p>
-                  <p className="text-body-md text-on-surface-variant">
-                    Upload or snap a clear flat-lay or hanger photo. It stays
-                    private to your account.
-                  </p>
-                </div>
-              </div>
-            )}
-          </div>
-
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="image/*"
-            className="sr-only"
-            tabIndex={-1}
-            aria-hidden="true"
-            onChange={handleFileChange}
-          />
-
-          <FieldError id="item-photo-error" message={errors.photo} />
-
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              id="item-photo-upload"
-              variant="secondary"
-              onClick={() => fileInputRef.current?.click()}
-              disabled={isProcessingPhoto}
-              aria-describedby={errors.photo ? "item-photo-error" : undefined}
-              aria-invalid={Boolean(errors.photo)}
-            >
-              <Camera className="h-[18px] w-[18px]" aria-hidden="true" />
-              {photoUrl ? "Replace photo" : "Upload or snap photo"}
-            </Button>
-            <Button
-              variant="olive"
-              onClick={handleRescan}
-              disabled={!photoUrl || isBusy}
-              aria-busy={isScanning}
-            >
-              {isScanning ? (
-                <Loader2
-                  className="h-[18px] w-[18px] animate-spin"
-                  aria-hidden="true"
-                />
-              ) : (
-                <RefreshCw
-                  className="h-[18px] w-[18px]"
-                  aria-hidden="true"
-                />
-              )}
-              {isScanning ? "Analyzing..." : "Re-scan with AI"}
-            </Button>
-          </div>
-
-          <p className="text-label-sm text-on-surface-variant">
-            {photoUrl ? (
-              <>
-                Photos upload privately to your account and are shown only to
-                you.{" "}
-                <button
-                  type="button"
-                  onClick={handleUseSamplePhoto}
-                  disabled={isBusy}
-                  className="cursor-pointer rounded-[4px] font-semibold text-primary underline underline-offset-2 hover:text-primary-container focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  Try a sample photo instead
-                </button>
-              </>
-            ) : (
-              <>
-                No photo handy?{" "}
-                <button
-                  type="button"
-                  onClick={handleUseSamplePhoto}
-                  disabled={isBusy}
-                  className="cursor-pointer rounded-[4px] font-semibold text-primary underline underline-offset-2 hover:text-primary-container focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  Use a sample photo
-                </button>{" "}
-                to preview the flow.
-              </>
-            )}
-          </p>
-
-          {/* Optional tag / care-label photo */}
-          <div className="flex flex-col gap-3 rounded-[12px] border border-outline-variant bg-surface-container-lowest p-4">
-            <div className="flex items-start gap-3">
-              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-surface-container text-primary">
-                <Tag className="h-[18px] w-[18px]" aria-hidden="true" />
-              </span>
-              <div className="flex min-w-0 flex-1 flex-col gap-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-label-lg text-on-surface">
-                    Tag or care-label photo
-                  </span>
-                  <span className="rounded-full border border-outline-variant bg-surface-container-low px-2 py-0.5 text-[11px] font-medium leading-4 text-on-surface-variant">
-                    Optional
-                  </span>
-                </div>
-                <p className="text-label-sm text-on-surface-variant">
-                  {tagPhotoUrl
-                    ? "Stored with this piece for brand, size, fabric, and care cues."
-                    : "Add a close-up of the label so AI can read brand, size, fabric, and care."}
-                </p>
-              </div>
-            </div>
-
-            <input
-              ref={tagFileInputRef}
-              type="file"
-              accept="image/*"
-              className="sr-only"
-              tabIndex={-1}
-              aria-hidden="true"
-              onChange={handleTagFileChange}
-            />
-
-            {tagPhotoUrl ? (
-              <div className="flex flex-wrap items-center gap-3 rounded-[8px] border border-outline-variant bg-surface-container-low p-2.5">
-                <div className="relative h-14 w-12 shrink-0 overflow-hidden rounded-[6px] border border-outline-variant bg-surface-container">
-                  <Image
-                    src={tagPhotoUrl}
-                    alt="Tag or care-label photo preview"
-                    fill
-                    unoptimized={shouldBypassImageOptimization(tagPhotoUrl)}
-                    sizes="48px"
-                    className="object-cover"
-                  />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <p className="text-label-md text-on-surface">
-                    {isProcessingTagPhoto
-                      ? "Checking label photo..."
-                      : "Label photo attached"}
-                  </p>
-                  <p className="text-label-sm text-on-surface-variant">
-                    You can replace or remove it anytime.
-                  </p>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <Button
-                    id="item-tag-photo-upload"
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => tagFileInputRef.current?.click()}
-                    disabled={isProcessingTagPhoto}
-                    aria-describedby={
-                      errors.tagPhoto ? "item-tag-photo-error" : undefined
-                    }
-                  >
-                    Replace
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={handleRemoveTagPhoto}
-                    disabled={isProcessingTagPhoto}
-                    aria-label="Remove tag photo"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                    Remove
-                  </Button>
-                </div>
-              </div>
-            ) : (
-              <div>
-                <Button
-                  id="item-tag-photo-upload"
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => tagFileInputRef.current?.click()}
-                  disabled={isProcessingTagPhoto || isProcessingPhoto}
-                  aria-describedby={
-                    errors.tagPhoto ? "item-tag-photo-error" : undefined
-                  }
-                  aria-invalid={Boolean(errors.tagPhoto)}
-                >
-                  <Tag className="h-3.5 w-3.5" aria-hidden="true" />
-                  Add label photo
-                </Button>
-              </div>
-            )}
-
-            <FieldError id="item-tag-photo-error" message={errors.tagPhoto} />
-          </div>
-
-          {/* AI prefill status */}
-          <section
-            aria-label="AI suggestions"
-            aria-busy={isScanning}
-            className="flex items-start gap-3 rounded-[12px] border border-outline-variant bg-surface-container-low p-4"
-          >
-            <span
-              className={cn(
-                "mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full",
-                aiState.status === "applied" ||
-                  aiState.status === "refreshed"
-                  ? "bg-secondary-container text-on-secondary-container"
-                  : "bg-surface-container text-primary"
-              )}
-            >
-              {isScanning ? (
-                <Loader2
-                  className="h-[18px] w-[18px] animate-spin"
-                  aria-hidden="true"
-                />
-              ) : aiState.status === "applied" ||
-                aiState.status === "refreshed" ? (
-                <CheckCircle2
-                  className="h-[18px] w-[18px]"
-                  aria-hidden="true"
-                />
-              ) : (
-                <Sparkles className="h-[18px] w-[18px]" aria-hidden="true" />
-              )}
-            </span>
-            <div
-              className="flex min-w-0 flex-col gap-1"
-              aria-live="polite"
-              role="status"
-            >
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-title-md text-on-surface">
-                  {aiTitle}
-                </span>
-                {aiState.confidence !== null &&
-                aiState.status !== "scanning" ? (
-                  <span className="rounded-full border border-outline-variant bg-surface-container-lowest px-2 py-0.5 font-mono text-[11px] leading-4 text-on-surface-variant">
-                    AI scan · {aiState.confidence}% confidence
-                  </span>
-                ) : null}
-              </div>
-              <p className="text-body-md text-on-surface-variant">
-                {aiDescription}
-              </p>
-            </div>
-          </section>
-
-          {aiError ? (
-            <div
-              role="alert"
-              className="flex flex-wrap items-center justify-between gap-3 rounded-[12px] border border-error/40 bg-error-container px-4 py-3 text-body-md text-on-error-container"
-            >
-              <p>{aiError.message}</p>
-              {aiError.retryable && photoUrl ? (
-                <button
-                  type="button"
-                  onClick={() => void analyzeWithAI(photoUrl)}
-                  disabled={isScanning}
-                  className="cursor-pointer rounded-[4px] font-semibold text-primary underline underline-offset-2 hover:text-primary-container focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  Try again
-                </button>
-              ) : null}
-            </div>
-          ) : null}
-
-          {item ? (
-            <div className="flex items-center justify-between gap-3 rounded-[12px] border border-outline-variant bg-surface-container-low px-4 py-3">
-              <span className="text-label-md text-on-surface-variant">
-                In your closet
-              </span>
-              <span className="font-mono text-mono-md text-on-surface">
-                Worn {item.wearCount} {item.wearCount === 1 ? "time" : "times"}
-              </span>
-            </div>
-          ) : null}
-        </section>
+        <ItemPhotoPanel
+          photoUrl={photoUrl}
+          tagPhotoUrl={tagPhotoUrl}
+          photoError={errors.photo}
+          tagPhotoError={errors.tagPhoto}
+          isProcessingPhoto={isProcessingPhoto}
+          isProcessingTagPhoto={isProcessingTagPhoto}
+          isScanning={isScanning}
+          isBusy={isBusy}
+          aiState={aiState}
+          aiTitle={aiTitle}
+          aiDescription={aiDescription}
+          aiError={aiError}
+          wearCount={item ? item.wearCount : null}
+          fileInputRef={fileInputRef}
+          tagFileInputRef={tagFileInputRef}
+          onFileChange={handleFileChange}
+          onTagFileChange={handleTagFileChange}
+          onRescan={handleRescan}
+          onUseSamplePhoto={handleUseSamplePhoto}
+          onRemoveTagPhoto={handleRemoveTagPhoto}
+          onRetryAi={() => {
+            if (photoUrl) void analyzeWithAI(photoUrl);
+          }}
+        />
 
         {/* Right column: structured item form */}
         <form
@@ -1549,521 +1087,39 @@ function ItemFormEditor({
           onSubmit={handleSubmit}
           className="flex flex-col gap-5 lg:col-span-7"
         >
-          {/* Essential details */}
-          <section
-            aria-labelledby="essential-details-heading"
-            className="flex flex-col gap-5 rounded-[12px] border border-outline-variant bg-surface-container-lowest p-5 shadow-[var(--shadow-ambient)] sm:p-6"
-          >
-            <h2
-              id="essential-details-heading"
-              className="text-title-lg text-on-surface"
-            >
-              Essential details
-            </h2>
+          <EssentialDetailsSection
+            name={draft.name}
+            category={draft.category}
+            subcategory={draft.subcategory}
+            color={draft.color}
+            brand={draft.brand}
+            size={draft.size}
+            errors={essentialErrors}
+            onUpdateDraft={updateDraft}
+          />
 
-            <div className="flex flex-col gap-1.5">
-              <label
-                htmlFor="item-name"
-                className="text-label-md text-on-surface"
-              >
-                Item name
-              </label>
-              <Input
-                id="item-name"
-                type="text"
-                value={draft.name}
-                onChange={(event) => {
-                  setDraft((previous) => ({
-                    ...previous,
-                    name: event.target.value,
-                  }));
-                  clearError("name");
-                }}
-                placeholder="e.g. Oatmeal waffle henley"
-                autoComplete="off"
-                className="h-11"
-                aria-required="true"
-                aria-invalid={Boolean(errors.name)}
-                aria-describedby={errors.name ? "item-name-error" : undefined}
-              />
-              <FieldError id="item-name-error" message={errors.name} />
-            </div>
+          <StylingAvailabilitySection
+            seasons={draft.seasons}
+            formality={draft.formality}
+            status={draft.status}
+            seasonsError={errors.seasons}
+            onToggleSeason={toggleSeason}
+            onUpdateDraft={updateDraft}
+          />
 
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div className="flex flex-col gap-1.5">
-                <label
-                  htmlFor="item-category"
-                  className="text-label-md text-on-surface"
-                >
-                  Category
-                </label>
-                <Select
-                  id="item-category"
-                  value={draft.category}
-                  onChange={(event) =>
-                    setDraft((previous) => ({
-                      ...previous,
-                      category: event.target.value as ItemCategory,
-                    }))
-                  }
-                  className="h-11"
-                >
-                  {CATEGORY_ORDER.map((category) => (
-                    <option key={category} value={category}>
-                      {CATEGORY_LABELS[category]}
-                    </option>
-                  ))}
-                </Select>
-              </div>
-
-              <div className="flex flex-col gap-1.5">
-                <label
-                  htmlFor="item-subcategory"
-                  className="text-label-md text-on-surface"
-                >
-                  Subcategory
-                </label>
-                <Input
-                  id="item-subcategory"
-                  type="text"
-                  list="item-subcategory-options"
-                  value={draft.subcategory}
-                  onChange={(event) => {
-                    setDraft((previous) => ({
-                      ...previous,
-                      subcategory: event.target.value,
-                    }));
-                    clearError("subcategory");
-                  }}
-                  placeholder="e.g. Jacket or Cardigan"
-                  autoComplete="off"
-                  className="h-11"
-                  aria-required="true"
-                  aria-invalid={Boolean(errors.subcategory)}
-                  aria-describedby={
-                    errors.subcategory ? "item-subcategory-error" : undefined
-                  }
-                />
-                <datalist id="item-subcategory-options">
-                  {SUBCATEGORY_SUGGESTIONS.map((option) => (
-                    <option key={option} value={option} />
-                  ))}
-                </datalist>
-                <FieldError
-                  id="item-subcategory-error"
-                  message={errors.subcategory}
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-              <div className="flex flex-col gap-1.5">
-                <label
-                  htmlFor="item-color"
-                  className="text-label-md text-on-surface"
-                >
-                  Primary color
-                </label>
-                <Input
-                  id="item-color"
-                  type="text"
-                  value={draft.color}
-                  onChange={(event) => {
-                    setDraft((previous) => ({
-                      ...previous,
-                      color: event.target.value,
-                    }));
-                    clearError("color");
-                  }}
-                  placeholder="e.g. Washed Indigo"
-                  autoComplete="off"
-                  className="h-11"
-                  aria-required="true"
-                  aria-invalid={Boolean(errors.color)}
-                  aria-describedby={
-                    errors.color ? "item-color-error" : undefined
-                  }
-                />
-                <FieldError id="item-color-error" message={errors.color} />
-              </div>
-
-              <div className="flex flex-col gap-1.5">
-                <label
-                  htmlFor="item-brand"
-                  className="text-label-md text-on-surface"
-                >
-                  Brand
-                </label>
-                <Input
-                  id="item-brand"
-                  type="text"
-                  value={draft.brand}
-                  onChange={(event) => {
-                    setDraft((previous) => ({
-                      ...previous,
-                      brand: event.target.value,
-                    }));
-                    clearError("brand");
-                  }}
-                  placeholder="e.g. Levi's"
-                  autoComplete="off"
-                  className="h-11"
-                  aria-required="true"
-                  aria-invalid={Boolean(errors.brand)}
-                  aria-describedby={
-                    errors.brand ? "item-brand-error" : undefined
-                  }
-                />
-                <FieldError id="item-brand-error" message={errors.brand} />
-              </div>
-
-              <div className="flex flex-col gap-1.5">
-                <label
-                  htmlFor="item-size"
-                  className="text-label-md text-on-surface"
-                >
-                  Size label
-                </label>
-                <Input
-                  id="item-size"
-                  type="text"
-                  value={draft.size}
-                  onChange={(event) => {
-                    setDraft((previous) => ({
-                      ...previous,
-                      size: event.target.value,
-                    }));
-                    clearError("size");
-                  }}
-                  placeholder="e.g. M or 32×30"
-                  autoComplete="off"
-                  className="h-11 font-mono text-[13px]"
-                  aria-required="true"
-                  aria-invalid={Boolean(errors.size)}
-                  aria-describedby={errors.size ? "item-size-error" : undefined}
-                />
-                <FieldError id="item-size-error" message={errors.size} />
-              </div>
-            </div>
-          </section>
-
-          {/* Styling & availability */}
-          <section
-            aria-labelledby="styling-heading"
-            className="flex flex-col gap-5 rounded-[12px] border border-outline-variant bg-surface-container-lowest p-5 shadow-[var(--shadow-ambient)] sm:p-6"
-          >
-            <h2
-              id="styling-heading"
-              className="text-title-lg text-on-surface"
-            >
-              Styling &amp; availability
-            </h2>
-
-            <div className="flex flex-col gap-2">
-              <span
-                id="item-seasons-label"
-                className="text-label-md text-on-surface"
-              >
-                Seasons
-              </span>
-              <div
-                role="group"
-                aria-labelledby="item-seasons-label"
-                aria-describedby={
-                  errors.seasons ? "item-seasons-error" : undefined
-                }
-                className="flex flex-wrap gap-2"
-              >
-                {SEASONS.map((season) => (
-                  <Chip
-                    key={season}
-                    id={`item-season-${season}`}
-                    selected={draft.seasons.includes(season)}
-                    onClick={() => toggleSeason(season)}
-                  >
-                    {SEASON_LABELS[season]}
-                  </Chip>
-                ))}
-              </div>
-              {errors.seasons ? (
-                <p
-                  id="item-seasons-error"
-                  role="alert"
-                  className="text-label-sm text-error"
-                >
-                  {errors.seasons}
-                </p>
-              ) : (
-                <p className="text-label-sm text-on-surface-variant">
-                  Choose every season this piece fits into.
-                </p>
-              )}
-            </div>
-
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div className="flex flex-col gap-1.5">
-                <label
-                  htmlFor="item-formality"
-                  className="text-label-md text-on-surface"
-                >
-                  Style / formality
-                </label>
-                <Select
-                  id="item-formality"
-                  value={draft.formality}
-                  onChange={(event) =>
-                    setDraft((previous) => ({
-                      ...previous,
-                      formality: event.target.value as Formality,
-                    }))
-                  }
-                  className="h-11"
-                >
-                  {FORMALITIES.map((formality) => (
-                    <option key={formality} value={formality}>
-                      {FORMALITY_LABELS[formality]}
-                    </option>
-                  ))}
-                </Select>
-              </div>
-
-              <div className="flex flex-col gap-1.5">
-                <label
-                  htmlFor="item-status"
-                  className="text-label-md text-on-surface"
-                >
-                  Availability status
-                </label>
-                <Select
-                  id="item-status"
-                  value={draft.status}
-                  onChange={(event) =>
-                    setDraft((previous) => ({
-                      ...previous,
-                      status: event.target.value as ItemStatus,
-                    }))
-                  }
-                  className="h-11"
-                >
-                  {ITEM_STATUSES.map((status) => (
-                    <option key={status} value={status}>
-                      {status === "repair"
-                        ? "In repair"
-                        : STATUS_META[status].label}
-                    </option>
-                  ))}
-                </Select>
-              </div>
-            </div>
-          </section>
-
-          {/* Progressive disclosure: optional construction & measurements */}
-          <details
-            open={detailsOpen}
-            onToggle={(event) => setDetailsOpen(event.currentTarget.open)}
-            className="group rounded-[12px] border border-outline-variant bg-surface-container-low p-5 sm:p-6"
-          >
-            <summary className="flex cursor-pointer list-none items-center justify-between gap-3 rounded-[4px] text-title-md text-on-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary [&::-webkit-details-marker]:hidden">
-              <span>Optional construction &amp; garment measurements</span>
-              <ChevronDown
-                className="h-5 w-5 shrink-0 text-on-surface-variant transition-transform duration-[120ms] ease-out group-open:rotate-180"
-                aria-hidden="true"
-              />
-            </summary>
-
-            <div className="mt-5 flex flex-col gap-5 border-t border-outline-variant pt-5">
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <div className="flex flex-col gap-1.5">
-                  <label
-                    htmlFor="item-fabric"
-                    className="text-label-md text-on-surface"
-                  >
-                    Material
-                  </label>
-                  <Input
-                    id="item-fabric"
-                    type="text"
-                    value={draft.fabric}
-                    onChange={(event) =>
-                      setDraft((previous) => ({
-                        ...previous,
-                        fabric: event.target.value,
-                      }))
-                    }
-                    placeholder="e.g. 100% cotton denim"
-                    autoComplete="off"
-                  />
-                </div>
-
-                <div className="flex flex-col gap-1.5">
-                  <label
-                    htmlFor="item-fit"
-                    className="text-label-md text-on-surface"
-                  >
-                    Fit
-                  </label>
-                  <Select
-                    id="item-fit"
-                    value={draft.fit}
-                    onChange={(event) =>
-                      setDraft((previous) => ({
-                        ...previous,
-                        fit: event.target.value,
-                      }))
-                    }
-                  >
-                    {fitOptions.map((fit) => (
-                      <option key={fit} value={fit}>
-                        {fit}
-                      </option>
-                    ))}
-                  </Select>
-                </div>
-              </div>
-
-              <div
-                role="group"
-                aria-labelledby="measurement-heading"
-                aria-describedby={
-                  errors.measurements ? "item-measurements-error" : undefined
-                }
-                className="flex flex-col gap-3"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span
-                    id="measurement-heading"
-                    className="text-label-md text-on-surface"
-                  >
-                    Garment measurements{" "}
-                    <span className="font-normal text-on-surface-variant">
-                      (optional)
-                    </span>
-                  </span>
-                  <div
-                    role="group"
-                    aria-label="Measurement unit"
-                    className="inline-flex items-center gap-1 rounded-full border border-outline-variant bg-surface-container-lowest p-1"
-                  >
-                    {UNITS.map((unit) => {
-                      const selected = measurementDraft.unit === unit;
-                      return (
-                        <button
-                          key={unit}
-                          type="button"
-                          aria-pressed={selected}
-                          onClick={() => changeMeasurementUnit(unit)}
-                          className={cn(
-                            "cursor-pointer rounded-full px-3 py-1 text-label-sm transition-colors duration-[120ms] ease-out focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary",
-                            selected
-                              ? "bg-primary text-on-primary"
-                              : "text-on-surface-variant hover:text-on-surface"
-                          )}
-                        >
-                          {unit === "in" ? "Inches" : "Centimetres"}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-                  {MEASUREMENT_FIELDS.map((field) => (
-                    <div key={field.key} className="flex flex-col gap-1.5">
-                      <label
-                        htmlFor={`item-measure-${field.key}`}
-                        className="text-label-sm text-on-surface-variant"
-                      >
-                        {field.label}
-                      </label>
-                      <div className="relative">
-                        <Input
-                          id={`item-measure-${field.key}`}
-                          type="number"
-                          inputMode="decimal"
-                          min="0"
-                          step="0.1"
-                          value={measurementDraft[field.key]}
-                          onChange={(event) =>
-                            updateMeasurement(field.key, event.target.value)
-                          }
-                          placeholder="—"
-                          className="pr-10 font-mono text-[13px]"
-                          aria-invalid={Boolean(errors.measurements)}
-                          aria-describedby={
-                            errors.measurements
-                              ? "item-measurements-error"
-                              : undefined
-                          }
-                        />
-                        <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-label-sm text-on-surface-variant">
-                          {measurementDraft.unit}
-                        </span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-
-                {errors.measurements ? (
-                  <p
-                    id="item-measurements-error"
-                    role="alert"
-                    className="text-label-sm text-error"
-                  >
-                    {errors.measurements}
-                  </p>
-                ) : (
-                  <p className="text-label-sm text-on-surface-variant">
-                    Measured flat, in the unit selected above. Leave blank if
-                    you don&apos;t want to track this piece.
-                  </p>
-                )}
-              </div>
-
-              <div className="flex flex-col gap-1.5">
-                <label
-                  htmlFor="item-notes"
-                  className="text-label-md text-on-surface"
-                >
-                  Personal notes
-                </label>
-                <Textarea
-                  id="item-notes"
-                  rows={3}
-                  maxLength={280}
-                  value={measurementDraft.notes}
-                  onChange={(event) =>
-                    updateMeasurement("notes", event.target.value)
-                  }
-                  placeholder="Layers well over waffle henleys and hoodies."
-                />
-              </div>
-
-              <div className="flex flex-col gap-1.5">
-                <label
-                  htmlFor="item-style-tags"
-                  className="text-label-md text-on-surface"
-                >
-                  Style tags
-                </label>
-                <Input
-                  id="item-style-tags"
-                  type="text"
-                  value={draft.styleTags}
-                  onChange={(event) =>
-                    setDraft((previous) => ({
-                      ...previous,
-                      styleTags: event.target.value,
-                    }))
-                  }
-                  placeholder="Minimalist, Layering"
-                  autoComplete="off"
-                />
-                <p className="text-label-sm text-on-surface-variant">
-                  Comma-separated words that describe how you style it.
-                </p>
-              </div>
-            </div>
-          </details>
+          <GarmentMeasurementsSection
+            detailsOpen={detailsOpen}
+            fabric={draft.fabric}
+            fit={draft.fit}
+            fitOptions={fitOptions}
+            styleTags={draft.styleTags}
+            measurementDraft={measurementDraft}
+            measurementsError={errors.measurements}
+            onToggleOpen={setDetailsOpen}
+            onUpdateDraft={updateDraft}
+            onUpdateMeasurement={updateMeasurement}
+            onChangeMeasurementUnit={changeMeasurementUnit}
+          />
 
           <div className="flex flex-col-reverse gap-2.5 sm:flex-row sm:items-center sm:justify-end">
             <p className="mr-auto hidden text-label-sm text-on-surface-variant sm:block">

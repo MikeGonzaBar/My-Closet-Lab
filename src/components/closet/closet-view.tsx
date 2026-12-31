@@ -45,14 +45,20 @@ import {
 import { cn } from "@/lib/utils";
 import type { GarmentMeasurement, WardrobeItem } from "@/types/domain";
 
-export function ClosetView() {
+export function ClosetView({
+  initialRows,
+}: {
+  initialRows?: ClosetItemRow[];
+} = {}) {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const [items, setItems] = useState<WardrobeItem[]>([]);
+  const [items, setItems] = useState<WardrobeItem[]>(() =>
+    initialRows ? initialRows.map(mapClosetItem) : []
+  );
   const [measurementsByItem, setMeasurementsByItem] = useState<
     Record<string, GarmentMeasurement>
-  >({});
-  const [loading, setLoading] = useState(true);
+  >(() => (initialRows ? collectMeasurementsByItem(initialRows) : {}));
+  const [loading, setLoading] = useState(!initialRows);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState<CategoryFilter>("all");
@@ -65,6 +71,26 @@ export function ClosetView() {
     const itemParam = searchParams.get("item");
     return itemParam || null;
   });
+
+  const [prevInitialRows, setPrevInitialRows] = useState(initialRows);
+  const [prevItemParam, setPrevItemParam] = useState(() =>
+    searchParams.get("item")
+  );
+  const itemParam = searchParams.get("item");
+
+  if (initialRows && initialRows !== prevInitialRows) {
+    setPrevInitialRows(initialRows);
+    setItems(initialRows.map(mapClosetItem));
+    setMeasurementsByItem(collectMeasurementsByItem(initialRows));
+    setLoading(false);
+  }
+
+  if (itemParam !== prevItemParam) {
+    setPrevItemParam(itemParam);
+    if (itemParam) {
+      setSelectedId(itemParam);
+    }
+  }
 
   const fetchCloset = useCallback(async () => {
     setLoading(true);
@@ -89,11 +115,20 @@ export function ClosetView() {
   }, []);
 
   useEffect(() => {
-    const load = async () => {
-      await fetchCloset();
-    };
-    load();
-  }, [fetchCloset]);
+    if (!initialRows) {
+      void Promise.resolve().then(() => fetchCloset());
+    }
+  }, [initialRows, fetchCloset]);
+
+  useEffect(() => {
+    if (
+      itemParam &&
+      !loading &&
+      !items.some((candidate) => candidate.id === itemParam)
+    ) {
+      void Promise.resolve().then(() => fetchCloset());
+    }
+  }, [itemParam, loading, items, fetchCloset]);
 
   const summary = useMemo(() => getClosetSummary(items), [items]);
   const presentCategories = useMemo(

@@ -1,6 +1,10 @@
 import { Suspense } from "react";
 import type { Metadata } from "next";
+import { connection } from "next/server";
 import { ClosetView } from "@/components/closet/closet-view";
+import type { ClosetItemRow } from "@/features/closet/live-mappers";
+import { withSignedClosetRows } from "@/lib/storage/closet-images";
+import { createClient } from "@/lib/supabase/server";
 
 export const metadata: Metadata = {
   title: "My Closet",
@@ -29,10 +33,36 @@ function ClosetFallback() {
   );
 }
 
+async function ClosetLoader() {
+  await connection();
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+
+  let initialRows: ClosetItemRow[] | undefined;
+  if (user) {
+    const { data, error } = await supabase
+      .from("wardrobe_items")
+      .select("*, item_images(*), garment_measurements(*)")
+      .eq("user_id", user.id)
+      .order("created_at", { ascending: false });
+
+    if (!error && Array.isArray(data)) {
+      initialRows = (await withSignedClosetRows(
+        supabase,
+        data as Record<string, unknown>[]
+      )) as unknown as ClosetItemRow[];
+    }
+  }
+
+  return <ClosetView initialRows={initialRows} />;
+}
+
 export default function ClosetPage() {
   return (
     <Suspense fallback={<ClosetFallback />}>
-      <ClosetView />
+      <ClosetLoader />
     </Suspense>
   );
 }

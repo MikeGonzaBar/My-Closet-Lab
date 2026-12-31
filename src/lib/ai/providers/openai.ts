@@ -339,7 +339,7 @@ export class OpenAIProvider implements AIProvider {
         type: "image_url",
         image_url: {
           url: input.garmentImageData,
-          detail: "high",
+          detail: "low",
         },
       });
     }

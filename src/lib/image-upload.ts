@@ -149,14 +149,74 @@ function parseUploadedImage(data: unknown): UploadedClosetImage {
   };
 }
 
+const UPLOAD_MAX_EDGE = 2048;
+
+function replaceFileExtension(name: string, extension: string): string {
+  const base = name.replace(/\.[^.]+$/, "") || "photo";
+  return `${base}.${extension}`;
+}
+
+async function maybeResizeUploadImage(file: File): Promise<File> {
+  const normalized = normalizeClosetImageFile(file);
+  if (
+    normalized.type === "image/heic" ||
+    normalized.type === "image/heif"
+  ) {
+    return normalized;
+  }
+
+  const objectUrl = URL.createObjectURL(normalized);
+  try {
+    const image = await loadImage(objectUrl);
+    const naturalWidth = image.naturalWidth || image.width;
+    const naturalHeight = image.naturalHeight || image.height;
+    const longestEdge = Math.max(naturalWidth, naturalHeight);
+    if (!naturalWidth || !naturalHeight || longestEdge <= UPLOAD_MAX_EDGE) {
+      return normalized;
+    }
+
+    const scale = UPLOAD_MAX_EDGE / longestEdge;
+    const width = Math.max(1, Math.round(naturalWidth * scale));
+    const height = Math.max(1, Math.round(naturalHeight * scale));
+
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return normalized;
+
+    ctx.drawImage(image, 0, 0, width, height);
+    const targetMime =
+      normalized.type === "image/png" ? "image/png" : "image/jpeg";
+    const extension = targetMime === "image/png" ? "png" : "jpg";
+
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, targetMime, 0.88)
+    );
+    if (!blob || blob.size === 0 || blob.size >= normalized.size) {
+      return normalized;
+    }
+
+    return new File([blob], replaceFileExtension(normalized.name, extension), {
+      type: targetMime,
+      lastModified: normalized.lastModified,
+    });
+  } catch {
+    return normalized;
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
 /** Uploads one photo to private Storage via the owner-scoped upload route. */
 export async function uploadClosetImage(
   file: File,
   itemId: string,
   kind: "primary" | "tag"
 ): Promise<UploadedClosetImage> {
+  const preparedFile = await maybeResizeUploadImage(file);
   const formData = new FormData();
-  formData.append("file", normalizeClosetImageFile(file), file.name || "photo");
+  formData.append("file", preparedFile, preparedFile.name || "photo");
   formData.append("itemId", itemId);
   formData.append("kind", kind);
 
@@ -201,8 +261,14 @@ export async function removeStagedClosetUploads(paths: string[]): Promise<void> 
   }
 }
 
-const ANALYSIS_MAX_DIMENSION = 1280;
+export const GARMENT_ANALYSIS_MAX_DIMENSION = 768;
+export const TAG_ANALYSIS_MAX_DIMENSION = 1280;
 const ANALYSIS_MAX_DATA_URL_LENGTH = 2_000_000;
+
+const analysisDataUrlCache = new WeakMap<
+  File,
+  Map<number, Promise<string | undefined>>
+>();
 
 function readFileAsDataUrl(file: File): Promise<string | undefined> {
   return new Promise((resolve) => {
@@ -215,52 +281,127 @@ function readFileAsDataUrl(file: File): Promise<string | undefined> {
   });
 }
 
-/**
- * Converts a local image File into a resized JPEG `data:` URL suitable for
- * `POST /api/closet/analyze` (staying within the 2M-char payload limit).
- */
-export async function fileToAnalysisDataUrl(
-  file: File
+function encodeImageToAnalysisDataUrl(
+  image: HTMLImageElement,
+  maxDimension: number
+): string | undefined {
+  const naturalWidth = image.naturalWidth || image.width;
+  const naturalHeight = image.naturalHeight || image.height;
+  if (!naturalWidth || !naturalHeight) return undefined;
+
+  const scale = Math.min(
+    1,
+    maxDimension / Math.max(naturalWidth, naturalHeight)
+  );
+  const width = Math.max(1, Math.round(naturalWidth * scale));
+  const height = Math.max(1, Math.round(naturalHeight * scale));
+
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return undefined;
+
+  ctx.drawImage(image, 0, 0, width, height);
+  for (const quality of [0.85, 0.7]) {
+    const dataUrl = canvas.toDataURL("image/jpeg", quality);
+    if (dataUrl.length <= ANALYSIS_MAX_DATA_URL_LENGTH) {
+      return dataUrl;
+    }
+  }
+  return undefined;
+}
+
+function cacheAnalysisDataUrl(
+  file: File,
+  maxDimension: number,
+  promise: Promise<string | undefined>
 ): Promise<string | undefined> {
+  let byDimension = analysisDataUrlCache.get(file);
+  if (!byDimension) {
+    byDimension = new Map();
+    analysisDataUrlCache.set(file, byDimension);
+  }
+  byDimension.set(maxDimension, promise);
+  return promise;
+}
+
+/**
+ * Reads image dimensions and prepares a cached resized JPEG `data:` URL in a
+ * single browser decode pass. HEIC/HEIF files that the browser cannot decode
+ * return `dimensions: null` without throwing, matching `readClosetImageDimensions`.
+ */
+export async function prepareClosetImageForClient(
+  file: File,
+  maxDimension: number = GARMENT_ANALYSIS_MAX_DIMENSION
+): Promise<{
+  dimensions: PhotoDimensions | null;
+  analysisDataUrl: string | undefined;
+}> {
   const objectUrl = URL.createObjectURL(file);
   try {
     const image = await loadImage(objectUrl);
-    const naturalWidth = image.naturalWidth || image.width;
-    const naturalHeight = image.naturalHeight || image.height;
-    if (!naturalWidth || !naturalHeight) return undefined;
-
-    const scale = Math.min(
-      1,
-      ANALYSIS_MAX_DIMENSION / Math.max(naturalWidth, naturalHeight)
+    const width = image.naturalWidth || image.width;
+    const height = image.naturalHeight || image.height;
+    if (!width || !height) {
+      throw new Error(
+        "We couldn't read that photo. Choose a valid JPEG, PNG, WebP, or HEIC photo."
+      );
+    }
+    const encoded = encodeImageToAnalysisDataUrl(image, maxDimension);
+    const analysisDataUrl =
+      encoded ??
+      (await readFileAsDataUrl(file).then((fallback) =>
+        fallback && fallback.length <= ANALYSIS_MAX_DATA_URL_LENGTH
+          ? fallback
+          : undefined
+      ));
+    void cacheAnalysisDataUrl(
+      file,
+      maxDimension,
+      Promise.resolve(analysisDataUrl)
     );
-    const width = Math.max(1, Math.round(naturalWidth * scale));
-    const height = Math.max(1, Math.round(naturalHeight * scale));
+    return { dimensions: { width, height }, analysisDataUrl };
+  } catch (error) {
+    if (file.type === "image/heic" || file.type === "image/heif") {
+      return { dimensions: null, analysisDataUrl: undefined };
+    }
+    throw error;
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
 
-    const canvas = document.createElement("canvas");
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) {
+/**
+ * Converts a local image File into a cached, resized JPEG `data:` URL suitable
+ * for `POST /api/closet/analyze` (staying within the 2M-char payload limit).
+ */
+export function fileToAnalysisDataUrl(
+  file: File,
+  maxDimension: number = TAG_ANALYSIS_MAX_DIMENSION
+): Promise<string | undefined> {
+  const cached = analysisDataUrlCache.get(file)?.get(maxDimension);
+  if (cached) return cached;
+
+  const promise = (async () => {
+    const objectUrl = URL.createObjectURL(file);
+    try {
+      const image = await loadImage(objectUrl);
+      const encoded = encodeImageToAnalysisDataUrl(image, maxDimension);
+      if (encoded) return encoded;
       const fallback = await readFileAsDataUrl(file);
       return fallback && fallback.length <= ANALYSIS_MAX_DATA_URL_LENGTH
         ? fallback
         : undefined;
+    } catch {
+      const fallback = await readFileAsDataUrl(file);
+      return fallback && fallback.length <= ANALYSIS_MAX_DATA_URL_LENGTH
+        ? fallback
+        : undefined;
+    } finally {
+      URL.revokeObjectURL(objectUrl);
     }
+  })();
 
-    ctx.drawImage(image, 0, 0, width, height);
-    for (const quality of [0.85, 0.7]) {
-      const dataUrl = canvas.toDataURL("image/jpeg", quality);
-      if (dataUrl.length <= ANALYSIS_MAX_DATA_URL_LENGTH) {
-        return dataUrl;
-      }
-    }
-    return undefined;
-  } catch {
-    const fallback = await readFileAsDataUrl(file);
-    return fallback && fallback.length <= ANALYSIS_MAX_DATA_URL_LENGTH
-      ? fallback
-      : undefined;
-  } finally {
-    URL.revokeObjectURL(objectUrl);
-  }
+  return cacheAnalysisDataUrl(file, maxDimension, promise);
 }

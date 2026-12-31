@@ -15,6 +15,31 @@ export {
 };
 
 export const CLOSET_IMAGE_SIGNED_URL_TTL_SECONDS = 900;
+const SIGNED_URL_CACHE_TTL_MS = 10 * 60 * 1000;
+const SIGNED_URL_CACHE_MAX_ENTRIES = 5_000;
+
+const signedUrlCache = new Map<string, { url: string; expiresAt: number }>();
+
+function getCachedSignedUrl(path: string, now: number): string | null {
+  const entry = signedUrlCache.get(path);
+  if (!entry) return null;
+  if (entry.expiresAt <= now) {
+    signedUrlCache.delete(path);
+    return null;
+  }
+  return entry.url;
+}
+
+function setCachedSignedUrl(path: string, url: string, now: number): void {
+  if (signedUrlCache.size >= SIGNED_URL_CACHE_MAX_ENTRIES) {
+    const oldestKey = signedUrlCache.keys().next().value;
+    if (oldestKey !== undefined) signedUrlCache.delete(oldestKey);
+  }
+  signedUrlCache.set(path, {
+    url,
+    expiresAt: now + SIGNED_URL_CACHE_TTL_MS,
+  });
+}
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
@@ -139,6 +164,9 @@ export async function removeClosetStoragePaths(
   paths: string[]
 ): Promise<boolean> {
   const unique = [...new Set(paths.filter(Boolean))];
+  for (const path of unique) {
+    signedUrlCache.delete(path);
+  }
   // Storage remove accepts at most 1000 keys; chunk to keep requests small.
   for (let index = 0; index < unique.length; index += 100) {
     const { error } = await supabase.storage
@@ -215,20 +243,33 @@ export async function withSignedClosetRows<
 
   const signedByPath = new Map<string, string>();
   if (pathSet.size > 0) {
-    const paths = [...pathSet];
-    const { data, error } = await supabase.storage
-      .from(CLOSET_IMAGE_BUCKET)
-      .createSignedUrls(paths, CLOSET_IMAGE_SIGNED_URL_TTL_SECONDS);
-    if (!error && Array.isArray(data)) {
-      for (const entry of data) {
-        if (
-          entry &&
-          typeof entry.path === "string" &&
-          typeof entry.signedUrl === "string" &&
-          entry.signedUrl &&
-          !entry.error
-        ) {
-          signedByPath.set(entry.path, entry.signedUrl);
+    const now = Date.now();
+    const uncachedPaths: string[] = [];
+    for (const path of pathSet) {
+      const cached = getCachedSignedUrl(path, now);
+      if (cached) {
+        signedByPath.set(path, cached);
+      } else {
+        uncachedPaths.push(path);
+      }
+    }
+
+    if (uncachedPaths.length > 0) {
+      const { data, error } = await supabase.storage
+        .from(CLOSET_IMAGE_BUCKET)
+        .createSignedUrls(uncachedPaths, CLOSET_IMAGE_SIGNED_URL_TTL_SECONDS);
+      if (!error && Array.isArray(data)) {
+        for (const entry of data) {
+          if (
+            entry &&
+            typeof entry.path === "string" &&
+            typeof entry.signedUrl === "string" &&
+            entry.signedUrl &&
+            !entry.error
+          ) {
+            signedByPath.set(entry.path, entry.signedUrl);
+            setCachedSignedUrl(entry.path, entry.signedUrl, now);
+          }
         }
       }
     }

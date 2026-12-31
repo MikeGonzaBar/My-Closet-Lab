@@ -3,7 +3,6 @@ import "server-only";
 import { createClient } from "@/lib/supabase/server";
 import { analyzeGarmentInputSchema } from "@/features/closet/validation";
 import { getAIProvider } from "@/lib/ai/provider";
-import { normalizeGarmentAnalysis } from "@/lib/ai/normalize";
 import { toAIProviderFailure } from "@/lib/ai/failures";
 
 function json(data: unknown, status: number): Response {
@@ -55,7 +54,7 @@ async function resolveImageDataUrl(
       const contentType =
         response.headers.get("content-type") ?? "image/jpeg";
       return `data:${contentType};base64,${base64}`;
-    } catch (err) {
+    } catch {
       clearTimeout(timeout);
       return undefined;
     }
@@ -103,8 +102,7 @@ export async function POST(request: Request) {
   };
 
   try {
-    const rawResult = await provider.analyzeGarment(providerInput);
-    const normalized = normalizeGarmentAnalysis(rawResult);
+    const suggestion = await provider.analyzeGarment(providerInput);
 
     console.info("[AI GARMENT DETECTION]", {
       timestamp: new Date().toISOString(),
@@ -114,10 +112,10 @@ export async function POST(request: Request) {
         hasTagImage: Boolean(tagImageData),
         hasTextContext: Boolean(parsed.data.textContext),
       },
-      detection: normalized,
+      detection: suggestion,
     });
 
-    return json({ suggestion: normalized, provider: provider.name }, 200);
+    return json({ suggestion, provider: provider.name }, 200);
   } catch (err) {
     const failure = toAIProviderFailure(err);
     const status = failure.state === "timed_out" ? 504 : 502;
