@@ -17,6 +17,13 @@ const detailField = z.string().min(1).max(AI_TEXT_LIMITS.detail);
 const listItem = z.string().min(1).max(AI_TEXT_LIMITS.listItem);
 const idItem = z.string().min(1).max(AI_TEXT_LIMITS.idItem);
 
+const fieldSourceSchema = z.enum([
+  "garmentPhoto",
+  "careLabel",
+  "conflict",
+  "unknown",
+]);
+
 export const garmentAnalysisSuggestionSchema = z.object({
   name: shortField.optional(),
   category: shortField.optional(),
@@ -29,6 +36,19 @@ export const garmentAnalysisSuggestionSchema = z.object({
   styleCode: shortField.optional(),
   confidence: z.number().min(0).max(1).optional(),
   requiresReview: z.literal(true),
+  sources: z.record(z.string(), fieldSourceSchema).optional(),
+  confidences: z.record(z.string(), z.number().min(0).max(1)).optional(),
+  conflicts: z
+    .array(
+      z.object({
+        field: shortField,
+        values: z.array(shortField).min(2),
+        sources: z.array(fieldSourceSchema).min(2),
+        preferredSource: fieldSourceSchema,
+        requiresReview: z.boolean(),
+      })
+    )
+    .optional(),
 });
 
 export const stylingRequestInterpretationSchema = z.object({

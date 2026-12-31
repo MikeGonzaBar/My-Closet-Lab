@@ -50,6 +50,7 @@ import {
 import { extractApiError } from "@/lib/api-error";
 import { createUuid } from "@/lib/id";
 import {
+  fileToAnalysisDataUrl,
   normalizeClosetImageFile,
   readClosetImageDimensions,
   removeStagedClosetUploads,
@@ -338,6 +339,7 @@ interface ItemFormEditorProps {
   existingImage: ItemImage | null;
   existingTagImage: ItemImage | null;
   unitPreference: Unit;
+  onResetCreateForm?: () => void;
 }
 
 function ItemFormEditor({
@@ -347,6 +349,7 @@ function ItemFormEditor({
   existingImage,
   existingTagImage,
   unitPreference,
+  onResetCreateForm,
 }: ItemFormEditorProps) {
   const router = useRouter();
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -560,7 +563,7 @@ function ItemFormEditor({
       setPhotoMeta(dimensions);
       // Analyze after the preview is ready; the AI call manages its own
       // scanning state and never blocks photo validation.
-      void analyzeWithAI(previewUrl);
+      void analyzeWithAI(previewUrl, normalizedFile);
     } catch (error) {
       if (jobId !== photoJobRef.current) return;
       URL.revokeObjectURL(previewUrl);
@@ -675,7 +678,12 @@ function ItemFormEditor({
     void analyzeWithAI(photoUrl);
   }
 
-  async function analyzeWithAI(imageUrl: string = photoUrl) {
+  async function analyzeWithAI(
+    imageUrl: string = photoUrl,
+    garmentFileOverride?: File | null,
+    tagUrlOverride?: string,
+    tagFileOverride?: File | null
+  ) {
     if (!imageUrl) return;
     const jobId = ++analyzeJobRef.current;
     setIsScanning(true);
@@ -683,14 +691,59 @@ function ItemFormEditor({
     setAiState({ status: "scanning", confidence: null });
 
     try {
+      const activeGarmentFile =
+        garmentFileOverride !== undefined ? garmentFileOverride : photoFile;
+      const activeTagUrl =
+        tagUrlOverride !== undefined ? tagUrlOverride : tagPhotoUrl;
+      const activeTagFile =
+        tagFileOverride !== undefined ? tagFileOverride : tagPhotoFile;
+
+      const isHttpUrl = (url: string) =>
+        url.startsWith("http://") || url.startsWith("https://");
+
+      const [garmentImageData, tagImageData] = await Promise.all([
+        activeGarmentFile
+          ? fileToAnalysisDataUrl(activeGarmentFile)
+          : Promise.resolve(undefined),
+        activeTagFile
+          ? fileToAnalysisDataUrl(activeTagFile)
+          : Promise.resolve(undefined),
+      ]);
+      if (jobId !== analyzeJobRef.current) return;
+
+      const payload: Record<string, string> = {};
+      if (garmentImageData) {
+        payload.garmentImageData = garmentImageData;
+      } else if (isHttpUrl(imageUrl)) {
+        payload.garmentImageUrl = imageUrl;
+      }
+      if (tagImageData) {
+        payload.tagImageData = tagImageData;
+      } else if (activeTagUrl && isHttpUrl(activeTagUrl)) {
+        payload.tagImageUrl = activeTagUrl;
+      }
+      if (draft.name.trim()) {
+        payload.textContext = draft.name.trim();
+      }
+
+      if (
+        !payload.garmentImageData &&
+        !payload.garmentImageUrl &&
+        !payload.textContext
+      ) {
+        setAiError({
+          message:
+            "We couldn't prepare that photo for AI analysis. Try a JPEG, PNG, or WebP photo.",
+          retryable: false,
+        });
+        setAiState({ status: "idle", confidence: null });
+        return;
+      }
+
       const response = await fetch("/api/closet/analyze", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          garmentImageUrl: imageUrl,
-          ...(tagPhotoUrl ? { tagImageUrl: tagPhotoUrl } : undefined),
-          ...(draft.name.trim() ? { textContext: draft.name.trim() } : {}),
-        }),
+        body: JSON.stringify(payload),
       });
       if (jobId !== analyzeJobRef.current) return;
 
@@ -1071,6 +1124,10 @@ function ItemFormEditor({
       const saved = (data as { item?: { id?: unknown } } | null)?.item;
       const savedItemId =
         typeof saved?.id === "string" ? saved.id : targetItemId;
+      setIsSubmitting(false);
+      if (!isEdit) {
+        onResetCreateForm?.();
+      }
       router.push(`/closet?item=${savedItemId}`);
     } catch {
       await removeStagedClosetUploads(stagedPaths);
@@ -2014,6 +2071,9 @@ function ItemFormEditor({
             </p>
             <Link
               href={backHref}
+              onClick={() => {
+                if (mode === "create") onResetCreateForm?.();
+              }}
               className={buttonVariants({
                 variant: "secondary",
                 size: "lg",
@@ -2119,6 +2179,7 @@ function ItemFormLoadError({
 
 function CreateItemForm() {
   const { profile, loading } = useAuthProfile();
+  const [formKey, setFormKey] = useState(0);
 
   if (loading) {
     return <ItemFormFallback />;
@@ -2126,13 +2187,14 @@ function CreateItemForm() {
 
   return (
     <ItemFormEditor
-      key="create"
+      key={`create-${formKey}`}
       mode="create"
       item={null}
       measurement={null}
       existingImage={null}
       existingTagImage={null}
       unitPreference={profile?.unitPreference ?? "in"}
+      onResetCreateForm={() => setFormKey((key) => key + 1)}
     />
   );
 }

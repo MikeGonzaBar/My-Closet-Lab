@@ -1,9 +1,13 @@
-export interface GarmentAnalysisInput {
-  garmentImageUrl?: string;
-  tagImageUrl?: string;
-  textContext?: string;
+export type FieldSource = "garmentPhoto" | "careLabel" | "conflict" | "unknown";
+
+export interface FieldConfidence {
+  /** Field-level confidence estimate (0-1). Not a calibrated probability. */
+  confidence: number;
+  /** Which image contributed this value. */
+  source: FieldSource;
 }
 
+/** A garment analysis suggestion with optional field-level provenance. */
 export interface GarmentAnalysisSuggestion {
   name?: string;
   category?: string;
@@ -16,6 +20,26 @@ export interface GarmentAnalysisSuggestion {
   styleCode?: string;
   confidence?: number;
   requiresReview: boolean;
+  /** Which source each field came from (garmentPhoto | careLabel | conflict | unknown). */
+  sources?: Record<string, FieldSource>;
+  /** Per-field confidence estimates (0-1). Missing fields have no entry. */
+  confidences?: Record<string, number>;
+  /** Fields where the two images disagreed, with preferred source flagged. */
+  conflicts?: Array<{
+    field: string;
+    values: string[];
+    sources: FieldSource[];
+    preferredSource: FieldSource;
+    requiresReview: boolean;
+  }>;
+}
+
+export interface GarmentAnalysisInput {
+  garmentImageUrl?: string;
+  tagImageUrl?: string;
+  garmentImageData?: string;
+  tagImageData?: string;
+  textContext?: string;
 }
 
 export interface StylingRequestInput {

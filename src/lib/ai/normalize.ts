@@ -6,6 +6,7 @@ import {
   stylingRequestInterpretationSchema,
 } from "./schemas";
 import type {
+  FieldSource,
   GarmentAnalysisSuggestion,
   OutfitExplanation,
   StylingRequestInterpretation,
@@ -55,6 +56,74 @@ function cleanStringList(
   return result;
 }
 
+function cleanConfidence(value: unknown): number | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
+  return Math.min(1, Math.max(0, value));
+}
+
+function cleanFieldSource(value: unknown): FieldSource | undefined {
+  if (
+    typeof value === "string" &&
+    (value === "garmentPhoto" ||
+      value === "careLabel" ||
+      value === "conflict" ||
+      value === "unknown")
+  ) {
+    return value;
+  }
+  return undefined;
+}
+
+function cleanSourceMap(
+  value: unknown
+): Record<string, FieldSource> | undefined {
+  if (!isRecord(value)) return undefined;
+  const result: Record<string, FieldSource> = {};
+  for (const [key, rawSource] of Object.entries(value)) {
+    const source = cleanFieldSource(rawSource);
+    if (source) result[key] = source;
+  }
+  return Object.keys(result).length > 0 ? result : undefined;
+}
+
+function cleanConfidenceMap(
+  value: unknown
+): Record<string, number> | undefined {
+  if (!isRecord(value)) return undefined;
+  const result: Record<string, number> = {};
+  for (const [key, rawConf] of Object.entries(value)) {
+    const confidence = cleanConfidence(rawConf);
+    if (confidence !== undefined) result[key] = confidence;
+  }
+  return Object.keys(result).length > 0 ? result : undefined;
+}
+
+function cleanConflicts(value: unknown): GarmentAnalysisSuggestion["conflicts"] {
+  if (!Array.isArray(value)) return undefined;
+  const conflicts: GarmentAnalysisSuggestion["conflicts"] = [];
+  for (const item of value) {
+    if (!isRecord(item)) continue;
+    const field = cleanText(item.field, AI_TEXT_LIMITS.field);
+    if (!field) continue;
+    const values = cleanStringList(item.values, AI_TEXT_LIMITS.field, 10);
+    if (values.length < 2) continue;
+    const sources: FieldSource[] = [];
+    const sourceItems = (item.sources ?? []) as FieldSource[];
+    for (const rawSource of sourceItems) {
+      const source = cleanFieldSource(rawSource);
+      if (source) sources.push(source);
+    }
+    if (sources.length < 2) continue;
+    const preferredSource = cleanFieldSource(item.preferredSource);
+    if (!preferredSource) continue;
+    const requiresReview =
+      typeof item.requiresReview === "boolean" ? item.requiresReview : true;
+    conflicts.push({ field, values, sources, preferredSource, requiresReview });
+    if (conflicts.length >= 10) break;
+  }
+  return conflicts.length > 0 ? conflicts : undefined;
+}
+
 function parseNormalized<T>(
   schema: { safeParse: (value: unknown) => { success: true; data: T } | { success: false; error: unknown } },
   value: unknown,
@@ -69,6 +138,9 @@ function parseNormalized<T>(
  * Keep only known, sanitized garment suggestion fields. Unknown keys are
  * dropped, bad types are omitted, confidence is clamped, and human review is
  * always required regardless of what the provider returned.
+ *
+ * Source attribution and per-field confidence are preserved when present.
+ * Missing or unreadable fields do not receive inflated confidence.
  */
 export function normalizeGarmentAnalysis(
   raw: unknown
@@ -93,9 +165,17 @@ export function normalizeGarmentAnalysis(
     if (text !== undefined) suggestion[key] = text;
   }
 
-  if (typeof raw.confidence === "number" && Number.isFinite(raw.confidence)) {
-    suggestion.confidence = Math.min(1, Math.max(0, raw.confidence));
-  }
+  const overall = cleanConfidence(raw.confidence);
+  if (overall !== undefined) suggestion.confidence = overall;
+
+  const sources = cleanSourceMap(raw.sources);
+  if (sources) suggestion.sources = sources;
+
+  const confidences = cleanConfidenceMap(raw.confidences);
+  if (confidences) suggestion.confidences = confidences;
+
+  const conflicts = cleanConflicts(raw.conflicts);
+  if (conflicts) suggestion.conflicts = conflicts;
 
   return parseNormalized(
     garmentAnalysisSuggestionSchema,

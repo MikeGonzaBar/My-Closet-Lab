@@ -104,13 +104,29 @@ export const listClosetQuerySchema = z.object({
 /** Payload for `POST /api/closet/analyze`; at least one field is required. */
 export const analyzeGarmentInputSchema = z
   .object({
-    garmentImageUrl: z.string().trim().min(1).max(2_000).optional(),
-    tagImageUrl: z.string().trim().min(1).max(2_000).optional(),
+    garmentImageUrl: z.string().trim().max(2_000).optional(),
+    garmentImageData: z.string().trim().max(2_000_000).optional(),
+    tagImageUrl: z.string().trim().max(2_000).optional(),
+    tagImageData: z.string().trim().max(2_000_000).optional(),
     textContext: z.string().trim().min(1).max(1_000).optional(),
   })
-  .refine((value) => Boolean(value.garmentImageUrl || value.textContext), {
-    message: "Provide a garment photo or a description for analysis.",
-  });
+  .refine(
+    (value) =>
+      (value.garmentImageUrl ? 1 : 0) +
+        (value.garmentImageData ? 1 : 0) +
+        (value.textContext ? 1 : 0) >=
+      1,
+    {
+      message: "Provide a garment photo URL, base64 data, or a description for analysis.",
+    }
+  )
+  .refine(
+    (value) =>
+      (value.tagImageUrl ? 1 : 0) + (value.tagImageData ? 1 : 0) <= 1,
+    {
+      message: "Provide only one of tagImageUrl or tagImageData.",
+    }
+  );
 
 export type ClosetImageInput = z.infer<typeof closetImageInputSchema>;
 export type GarmentMeasurementInput = z.infer<

@@ -200,3 +200,67 @@ export async function removeStagedClosetUploads(paths: string[]): Promise<void> 
     // Best-effort cleanup only; the save error is already shown to the user.
   }
 }
+
+const ANALYSIS_MAX_DIMENSION = 1280;
+const ANALYSIS_MAX_DATA_URL_LENGTH = 2_000_000;
+
+function readFileAsDataUrl(file: File): Promise<string | undefined> {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      resolve(typeof reader.result === "string" ? reader.result : undefined);
+    };
+    reader.onerror = () => resolve(undefined);
+    reader.readAsDataURL(file);
+  });
+}
+
+/**
+ * Converts a local image File into a resized JPEG `data:` URL suitable for
+ * `POST /api/closet/analyze` (staying within the 2M-char payload limit).
+ */
+export async function fileToAnalysisDataUrl(
+  file: File
+): Promise<string | undefined> {
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const image = await loadImage(objectUrl);
+    const naturalWidth = image.naturalWidth || image.width;
+    const naturalHeight = image.naturalHeight || image.height;
+    if (!naturalWidth || !naturalHeight) return undefined;
+
+    const scale = Math.min(
+      1,
+      ANALYSIS_MAX_DIMENSION / Math.max(naturalWidth, naturalHeight)
+    );
+    const width = Math.max(1, Math.round(naturalWidth * scale));
+    const height = Math.max(1, Math.round(naturalHeight * scale));
+
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) {
+      const fallback = await readFileAsDataUrl(file);
+      return fallback && fallback.length <= ANALYSIS_MAX_DATA_URL_LENGTH
+        ? fallback
+        : undefined;
+    }
+
+    ctx.drawImage(image, 0, 0, width, height);
+    for (const quality of [0.85, 0.7]) {
+      const dataUrl = canvas.toDataURL("image/jpeg", quality);
+      if (dataUrl.length <= ANALYSIS_MAX_DATA_URL_LENGTH) {
+        return dataUrl;
+      }
+    }
+    return undefined;
+  } catch {
+    const fallback = await readFileAsDataUrl(file);
+    return fallback && fallback.length <= ANALYSIS_MAX_DATA_URL_LENGTH
+      ? fallback
+      : undefined;
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
