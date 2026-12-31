@@ -1,9 +1,10 @@
 import { Suspense, type ReactNode } from "react";
+import { redirect } from "next/navigation";
+import { connection } from "next/server";
 import { AppSidebar } from "@/components/layout/app-sidebar";
 import { MobileBottomNav } from "@/components/layout/mobile-bottom-nav";
 import { MobileHeader } from "@/components/layout/mobile-header";
 import { createClient } from "@/lib/supabase/server";
-import { connection } from "next/server";
 
 async function AuthenticatedSidebar() {
   await connection();
@@ -11,21 +12,22 @@ async function AuthenticatedSidebar() {
   const {
     data: { user },
   } = await supabase.auth.getUser();
-  const metadata = user?.user_metadata ?? {};
+  if (!user) {
+    redirect("/login");
+  }
+  const metadata = user.user_metadata ?? {};
   const displayName =
     (typeof metadata.display_name === "string" && metadata.display_name.trim()) ||
-    user?.email?.split("@")[0] ||
+    user.email?.split("@")[0] ||
     null;
 
   let pieceCount = 0;
-  if (user) {
-    const { count } = await supabase
-      .from("wardrobe_items")
-      .select("id", { count: "exact", head: true })
-      .eq("user_id", user.id)
-      .neq("status", "archived");
-    pieceCount = count ?? 0;
-  }
+  const { count } = await supabase
+    .from("wardrobe_items")
+    .select("id", { count: "exact", head: true })
+    .eq("user_id", user.id)
+    .neq("status", "archived");
+  pieceCount = count ?? 0;
 
   return (
     <AppSidebar initialDisplayName={displayName} pieceCount={pieceCount} />
