@@ -636,6 +636,55 @@ export async function DELETE(
   const userId = user.id;
 
   const { id } = await params;
+  const permanent =
+    new URL(request.url).searchParams.get("permanent") === "true";
+
+  if (permanent) {
+    const { data: existing, error: fetchError } = await supabase
+      .from("wardrobe_items")
+      .select("id, status, item_images(storage_path, thumbnail_path)")
+      .eq("id", id)
+      .eq("user_id", userId)
+      .maybeSingle();
+
+    if (fetchError) {
+      return json({ error: fetchError.message }, 500);
+    }
+
+    if (!existing) {
+      return json({ error: "Not found" }, 404);
+    }
+
+    if (existing.status !== "archived") {
+      return json(
+        { error: "Archive the item before deleting it permanently." },
+        409
+      );
+    }
+
+    const storagePaths = collectClosetRowStoragePaths([existing], userId);
+
+    const { error: deleteError } = await supabase
+      .from("wardrobe_items")
+      .delete()
+      .eq("id", id)
+      .eq("user_id", userId);
+
+    if (deleteError) {
+      return json({ error: deleteError.message }, 500);
+    }
+
+    if (storagePaths.length > 0) {
+      await removeUnreferencedClosetStoragePaths(
+        supabase,
+        userId,
+        storagePaths
+      );
+    }
+
+    return json({ deleted: true, id }, 200);
+  }
+
   const now = new Date().toISOString();
 
   const { data, error } = await supabase

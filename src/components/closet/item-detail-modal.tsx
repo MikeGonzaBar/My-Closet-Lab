@@ -1,8 +1,9 @@
 "use client";
 
+import { useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
-import { Archive, Pencil, RotateCcw, X } from "lucide-react";
+import { Archive, Pencil, RotateCcw, Trash2, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Modal } from "@/components/ui/modal";
@@ -18,6 +19,7 @@ interface ItemDetailModalProps {
   onClose: () => void;
   onArchive: (item: WardrobeItem) => void;
   onRestore: (item: WardrobeItem) => void;
+  onDeletePermanently?: (item: WardrobeItem) => Promise<void> | void;
 }
 
 function DetailRow({
@@ -53,10 +55,15 @@ export function ItemDetailModal({
   onClose,
   onArchive,
   onRestore,
+  onDeletePermanently,
 }: ItemDetailModalProps) {
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
+
   if (!item) return null;
   const status = STATUS_META[item.status];
   const isArchived = item.status === "archived";
+  const isConfirmingDelete = confirmDeleteId === item.id;
   const measurementRows: Array<{ label: string; value: number }> = [];
   if (measurement) {
     for (const [label, value] of [
@@ -177,31 +184,82 @@ export function ItemDetailModal({
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5 border-t border-outline-variant pt-4">
-            <Link
-              href={`/closet/${item.id}/edit`}
-              className={buttonVariants({
-                variant: "primary",
-                size: "md",
-                className: "flex-1",
-              })}
-            >
-              <Pencil className="h-4 w-4" aria-hidden="true" />
-              Edit item
-            </Link>
-            {isArchived ? (
-              <Button variant="secondary" onClick={() => onRestore(item)}>
-                <RotateCcw className="h-4 w-4" aria-hidden="true" />
-                Restore
-              </Button>
+            {isArchived && isConfirmingDelete && onDeletePermanently ? (
+              <div className="flex w-full flex-wrap items-center justify-between gap-2.5 rounded-[10px] border border-error/40 bg-error-container px-3.5 py-2.5 text-body-sm text-on-error-container">
+                <span>
+                  Delete permanently? This removes the item and its photos for
+                  good.
+                </span>
+                <div className="flex items-center gap-2">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={isDeleting}
+                    onClick={() => setConfirmDeleteId(null)}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    disabled={isDeleting}
+                    className="bg-error text-on-error hover:bg-error/90"
+                    onClick={async () => {
+                      setIsDeleting(true);
+                      try {
+                        await onDeletePermanently(item);
+                      } finally {
+                        setIsDeleting(false);
+                        setConfirmDeleteId(null);
+                      }
+                    }}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    {isDeleting ? "Deleting..." : "Confirm delete"}
+                  </Button>
+                </div>
+              </div>
             ) : (
-              <Button
-                variant="secondary"
-                onClick={() => onArchive(item)}
-                className="text-error hover:bg-error-container hover:text-on-error-container"
-              >
-                <Archive className="h-4 w-4" aria-hidden="true" />
-                Archive
-              </Button>
+              <>
+                <Link
+                  href={`/closet/${item.id}/edit`}
+                  className={buttonVariants({
+                    variant: "primary",
+                    size: "md",
+                    className: "flex-1",
+                  })}
+                >
+                  <Pencil className="h-4 w-4" aria-hidden="true" />
+                  Edit item
+                </Link>
+                {isArchived ? (
+                  <>
+                    <Button variant="secondary" onClick={() => onRestore(item)}>
+                      <RotateCcw className="h-4 w-4" aria-hidden="true" />
+                      Restore
+                    </Button>
+                    {onDeletePermanently ? (
+                      <Button
+                        variant="secondary"
+                        onClick={() => setConfirmDeleteId(item.id)}
+                        className="text-error hover:bg-error-container hover:text-on-error-container"
+                      >
+                        <Trash2 className="h-4 w-4" aria-hidden="true" />
+                        Delete permanently
+                      </Button>
+                    ) : null}
+                  </>
+                ) : (
+                  <Button
+                    variant="secondary"
+                    onClick={() => onArchive(item)}
+                    className="text-error hover:bg-error-container hover:text-on-error-container"
+                  >
+                    <Archive className="h-4 w-4" aria-hidden="true" />
+                    Archive
+                  </Button>
+                )}
+              </>
             )}
           </div>
         </div>

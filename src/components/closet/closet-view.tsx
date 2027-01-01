@@ -218,6 +218,28 @@ export function ClosetView({
     [closeModal, fetchCloset]
   );
 
+  const handleDeletePermanently = useCallback(
+    async (item: WardrobeItem) => {
+      try {
+        const response = await fetch(
+          `/api/closet/${item.id}?permanent=true`,
+          { method: "DELETE" }
+        );
+        if (!response.ok) throw new Error("Failed to delete item permanently");
+        await fetchCloset();
+        closeModal();
+        setNotice(`${item.name} deleted permanently.`);
+      } catch (err) {
+        setNotice(
+          err instanceof Error
+            ? err.message
+            : "Failed to delete item permanently"
+        );
+      }
+    },
+    [closeModal, fetchCloset]
+  );
+
   const showNoResults = !showEmptyState && filtered.length === 0;
 
   return (
@@ -474,6 +496,7 @@ export function ClosetView({
         onClose={closeModal}
         onArchive={handleArchive}
         onRestore={handleRestore}
+        onDeletePermanently={handleDeletePermanently}
       />
 
       {notice ? (
